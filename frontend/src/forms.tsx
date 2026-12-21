@@ -20,6 +20,33 @@ export function Dialog({ title, close, children, wide = false }: { title: string
   </div>;
 }
 
+/** A question in the app's own style, instead of the browser's prompt() and confirm(). */
+type Ask = { title: string; message?: ReactNode; value?: string; input?: boolean; placeholder?: string; confirm?: string; danger?: boolean };
+let show: ((ask: Ask & { resolve: (value: string | null) => void }) => void) | null = null;
+/** Resolves to the typed text (or "" for a plain confirmation), or null when cancelled. */
+export function ask(question: Ask): Promise<string | null> {
+  return new Promise(resolve => show ? show({...question, resolve}) : resolve(null));
+}
+export const confirmAction = async (question: Ask) => (await ask(question)) !== null;
+export function AskHost() {
+  const [current, setCurrent] = useState<Ask & { resolve: (value: string | null) => void }>();
+  const [value, setValue] = useState('');
+  useEffect(() => {
+    show = question => { setValue(question.value ?? ''); setCurrent(question); };
+    return () => { show = null; };
+  }, []);
+  if (!current) return null;
+  const finish = (result: string | null) => { current.resolve(result); setCurrent(undefined); };
+  return <Dialog title={current.title} close={() => finish(null)}>
+    <form className="stack" onSubmit={e => { e.preventDefault(); if (!current.input || value.trim()) finish(current.input ? value.trim() : ''); }}>
+      {current.message && <div className="muted">{current.message}</div>}
+      {current.input && <input autoFocus aria-label={current.title} placeholder={current.placeholder} value={value} onChange={e => setValue(e.target.value)} onFocus={e => e.target.select()}/>}
+      <footer className="row end"><button type="button" onClick={() => finish(null)}>Cancel</button>
+        <button autoFocus={!current.input} className={current.danger ? 'danger solid' : 'primary'} disabled={current.input && !value.trim()}>{current.confirm ?? 'OK'}</button></footer>
+    </form>
+  </Dialog>;
+}
+
 export type MenuItem = { label: string; icon?: IconName; run: () => void; danger?: boolean; disabled?: boolean } | 'separator';
 export function Menu({ items, label = 'More actions' }: { items: MenuItem[]; label?: string }) {
   const [open, setOpen] = useState(false);

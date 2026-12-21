@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { api, copy, lines, listen, type DiffSummary, type LogEvent, type State, type Status, type Term, type Workspace } from './api';
-import { CreateForm, Dialog, Field, Menu, Segmented, SettingsPage, textSizeOf, themeOf, type MenuItem } from './forms';
+import { AskHost, CreateForm, Dialog, Field, Menu, Segmented, SettingsPage, ask, confirmAction, textSizeOf, themeOf, type MenuItem } from './forms';
 import { Icon, Mark } from './icons';
 import { Runbot } from './runbot';
 import { TerminalPanel, terminalEvents } from './terminals';
@@ -183,7 +183,7 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
       {section === 'Server logs' && <div className="row wrap">
         <Segmented label="Output" value={logKind} options={[['server','Odoo server'],['job','Tests and module jobs']]} change={setLogKind}/>
         <span className="hint grow">The Odoo server shell, also in Terminal. Type to answer a breakpoint(); Ctrl+C stops Odoo and keeps the shell.</span>
-        {action('Clear log',async () => {if (window.confirm('Clear this log?')) {await api().Log(w.ID,logKind,true);clearers.current[logKind]?.();}})}
+        {action('Clear log',async () => {if (await confirmAction({title: 'Clear this log?', message: 'The log file of this workspace is emptied. The running process is not affected.', confirm: 'Clear log', danger: true})) {await api().Log(w.ID,logKind,true);clearers.current[logKind]?.();}})}
       </div>}
       {(['server','job'] as const).map(kind => <div key={kind} className="terminalGroup" hidden={section !== 'Server logs' || logKind !== kind}>
         <TerminalPanel item={{Key: w.ID + ':' + kind, Kind: kind, Conversation: ''}} visible={visible && section === 'Server logs' && logKind === kind}
@@ -201,7 +201,7 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
         <section className="card panel"><h3>Change</h3>
           <Field label="File path or commit message"><input value={gitValue} onChange={e => setGitValue(e.target.value)}/></Field>
           <div className="row wrap">{(['stage','unstage','commit','push','pr-create'] as const).map(op => <span key={op}>{action(op,async () => {
-            if (['commit','push','pr-create'].includes(op) && !window.confirm('Run ' + op + ' for ' + repo + '?')) return;
+            if (['commit','push','pr-create'].includes(op) && !await confirmAction({title: ({commit: 'Commit', push: 'Push', 'pr-create': 'Create a pull request'} as Record<string, string>)[op] + ' in ' + repo + '?', message: op === 'commit' ? <>Message: <code>{gitValue || '(empty)'}</code></> : op === 'push' ? 'The current branch is pushed to its remote.' : 'A pull request is opened for the current branch.', confirm: ({commit: 'Commit', push: 'Push', 'pr-create': 'Create pull request'} as Record<string, string>)[op]})) return;
             const result = await api().Git(w.ID,repo,op,gitValue);
             diffChanged();
             return result;
@@ -219,7 +219,7 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
             {action('Save ports',async () => {await api().Ports(w.ID,http,gevent);await changed();})}</div></section>
         {w.DBManaged && <section className="card panel dangerZone"><h3>Drop database</h3>
           <div className="row align-end"><Field label="Type the database name to drop it"><input value={dbConfirm} onChange={e => setDBConfirm(e.target.value)}/></Field>
-            {action('Drop database',async () => {if (!window.confirm('Permanently drop ' + w.Database + '?')) return; const result = await api().Database(w.ID,'drop','',dbConfirm);await changed();return result;},dbConfirm !== w.Database,'danger')}</div></section>}
+            {action('Drop database',async () => {if (!await confirmAction({title: 'Drop ' + w.Database + '?', message: 'The database is deleted permanently. Its filestore stays in the workspace folder.', confirm: 'Drop database', danger: true})) return; const result = await api().Database(w.ID,'drop','',dbConfirm);await changed();return result;},dbConfirm !== w.Database,'danger')}</div></section>}
       </div>}
       {section === 'Tests' && <div className="stack">
         <section className="card panel"><h3>Run tests</h3>
@@ -327,7 +327,7 @@ function App() {
     ['Archived', matches.filter(w => w.Archived)],
   ];
   const workspaceMenu = (w: Workspace): MenuItem[] => [
-    { label: 'Rename…', run: () => void attempt(async () => {const name = window.prompt('Workspace name',w.Name);if (name) await tab(w.ID,'rename',name);}) },
+    { label: 'Rename…', run: () => void attempt(async () => {const name = await ask({title: 'Rename workspace', input: true, value: w.Name, placeholder: 'Workspace name', confirm: 'Rename'});if (name && name !== w.Name) await tab(w.ID,'rename',name);}) },
     { label: w.Pinned ? 'Unpin' : 'Pin to top', icon: 'pin', run: () => void attempt(() => tab(w.ID,'pin')) },
     { label: 'Move up', run: () => void attempt(() => move(-1)) },
     { label: 'Move down', run: () => void attempt(() => move(1)) },
@@ -394,13 +394,14 @@ function App() {
     }}/>}
     {state && modal === 'templates' && <Dialog title="Workspace templates" close={() => setModal(undefined)} wide><div className="stack">
       {state.Templates.length === 0 && <p className="muted">No templates yet. Save the current workspace as one below.</p>}
-      {state.Templates.map(t => <div className="card templateRow" key={t.ID}><strong className="grow">{t.Name}</strong><button onClick={() => openCreate(t)}>Use</button><button onClick={() => setTemplateJSON(JSON.stringify(t,null,2))}>Edit or export</button><button className="danger" onClick={() => void attempt(async () => {if (window.confirm('Remove template '+t.Name+'?')) {await api().Template(t,true);await refresh();}})}>Remove</button></div>)}
+      {state.Templates.map(t => <div className="card templateRow" key={t.ID}><strong className="grow">{t.Name}</strong><button onClick={() => openCreate(t)}>Use</button><button onClick={() => setTemplateJSON(JSON.stringify(t,null,2))}>Edit or export</button><button className="danger" onClick={() => void attempt(async () => {if (await confirmAction({title: 'Remove template ' + t.Name + '?', message: 'Workspaces created from it are not affected.', confirm: 'Remove', danger: true})) {await api().Template(t,true);await refresh();}})}>Remove</button></div>)}
       <div className="row align-end"><Field label="Template name"><input value={templateName} onChange={e => setTemplateName(e.target.value)}/></Field>
         <button disabled={!current || !templateName} onClick={() => void attempt(async () => {await api().Template({...current,ID:'',Name:templateName},false);await refresh();})}>Save current workspace</button></div>
       <Field label="Template JSON"><textarea className="mono" rows={8} value={templateJSON} onChange={e => setTemplateJSON(e.target.value)}/></Field>
       <div className="row wrap"><button onClick={() => void copy(templateJSON)}>Copy JSON</button><button onClick={() => void attempt(async () => {await api().Template(JSON.parse(templateJSON),false);await refresh();})}>Save edited or imported template</button>
         <button onClick={() => void attempt(async () => {await api().Template({...JSON.parse(templateJSON),ID:''},false);await refresh();})}>Save as new template</button></div>
     </div></Dialog>}
+    <AskHost/>
     {deleting && <Dialog title={'Remove ' + deleting.Name} close={() => setDeleting(undefined)}><div className="stack">
       <p>Odoo, tests and the terminals of this workspace are stopped, {deleting.DBManaged ? <>its database <code>{deleting.Database}</code> is dropped, </> : null}then its worktrees and its folder are deleted:</p>
       <pre className="output">{deleting.Path}</pre>
