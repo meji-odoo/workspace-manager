@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Odoo Workspace Manager
+Comment=Manage local Odoo development workspaces
+Exec=odoo-workspace-manager
+Icon=odoo-workspace-manager
+Terminal=false
+Categories=Development;IDE;
+StartupNotify=true

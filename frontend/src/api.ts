@@ -1,0 +1,68 @@
+export type Repo = { Name: string; Branch: string; Base: string; Remote: string; Path: string; Mode: string };
+export type Workspace = {
+  ID: string; Name: string; Task: string; Base: string; Branch: string; Path: string; Python: string;
+  Database: string; Modules: string; Prompt: string; DBMode: string; DBSource: string;
+  PR: string; RunbotURL: string; TestTags: string; Status: string;
+  HTTP: number; Gevent: number; Position: number; Demo: boolean; DBManaged: boolean;
+  Open: boolean; Pinned: boolean; Archived: boolean; AutoServer: boolean; AutoClaude: boolean;
+  Repos: Repo[]; Args: string[]; Conversations: string[];
+};
+export type Settings = {
+  Community: string; Enterprise: string; Upgrade: string; Root: string; Python: string; Shell: string;
+  Claude: string; Editor: string; Browser: string; Base: string; Remote: string; PushRemote: string;
+  DBHost: string; DBPort: string; DBUser: string; Theme: string; HTTPStart: number; GeventStart: number;
+  ClaudeArgs: string[]; OdooArgs: string[];
+};
+export type State = { Active: string; Settings: Settings; Workspaces: Workspace[]; Templates: Workspace[] };
+export type Term = { Key: string; Kind: string; Conversation: string };
+export type TerminalEvent = { Key: string; Data: string | null; Exited: boolean };
+export type LogEvent = { ID: string; Kind: string; Text: string; Exited: boolean };
+export type Status = { Running: boolean; PID: number; Started: string };
+export type RecordData = { id?: number; description?: string; display_name?: string; name?: string; state?: string; result?: string; global_state?: string; global_result?: string; logs?: { canonical_tag?: string; message?: string; level?: string; known_error?: { id?: number } }[]; contents?: { canonical_tag?: string; content?: string }[]; children?: RecordData[]; slots?: { build?: RecordData | false }[]; commits?: { repo: string; sha: string }[] };
+export type Report = { URL: string; ID: string; Kind: string; Refreshed: string; CommitVerification: string; Record: RecordData; Parent?: RecordData; RelatedBuild?: RecordData };
+
+type API = {
+  Snapshot(): Promise<State>;
+  SaveSettings(s: Settings): Promise<void>;
+  Create(w: Partial<Workspace>): Promise<Workspace>;
+  Retry(id: string): Promise<Workspace>;
+  Tab(id: string, name: string, action: string, position: number): Promise<void>;
+  Reorder(ids: string[]): Promise<void>;
+  Template(w: Partial<Workspace>, remove: boolean): Promise<void>;
+  Delete(id: string, trees: boolean): Promise<void>;
+  Start(id: string, action: string, value: string): Promise<void>;
+  Stop(id: string, kind: string): Promise<void>;
+  Command(id: string, action: string, value: string): Promise<string[]>;
+  Config(id: string, contents: string, write: boolean): Promise<string>;
+  ServerStatus(id: string, kind: string): Promise<Status>;
+  Log(id: string, kind: string, clear: boolean): Promise<string>;
+  Terminal(id: string, kind: string, target: string, prompt: string): Promise<Term>;
+  TerminalInput(key: string, data: string): Promise<void>;
+  TerminalResize(key: string, rows: number, cols: number): Promise<void>;
+  TerminalClose(key: string): Promise<void>;
+  Git(id: string, name: string, action: string, value: string): Promise<string>;
+  OpenResource(id: string, kind: string): Promise<void>;
+  Link(id: string, pr: string, runbot: string, tags: string): Promise<void>;
+  PullRequest(url: string): Promise<{ title: string; body: string; headRefName: string; baseRefName: string; headRefOid: string; state: string; reviewDecision: string; statusCheckRollup: unknown; comments: unknown; reviews: unknown }>;
+  Runbot(url: string, head: string): Promise<Report>;
+  Database(id: string, action: string, path: string, confirm: string): Promise<string>;
+  Ports(id: string, http: number, gevent: number): Promise<void>;
+};
+declare global {
+  interface Window {
+    go: { manager: { Manager: API } };
+    runtime: { EventsOn(name: string, cb: (value: never) => void): () => void; BrowserOpenURL(url: string): void; ClipboardSetText(text: string): Promise<boolean> };
+  }
+}
+export const api = () => window.go.manager.Manager;
+export function listen<T>(name: string, callback: (value: T) => void) {
+  return window.runtime.EventsOn(name, callback);
+}
+export function copy(value: string) { return window.runtime.ClipboardSetText(value); }
+export function lines(s: string) { return s.split(/\r?\n/).map(x => x.trim()).filter(Boolean); }
+export function discoverRunbot(pr: unknown): string {
+  const rx = /https:\/\/runbot\.odoo\.com\/[^\s"'<>\\)]+/g;
+  const links = (JSON.stringify(pr) ?? '').match(rx) ?? [];
+  return links.find(x => /\/build\/[1-9][0-9]*(?:\D|$)/.test(x))
+    ?? links.find(x => /\/(batch|error)\/[1-9][0-9]*(?:\D|$)/.test(x)) ?? '';
+}
