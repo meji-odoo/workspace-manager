@@ -8,28 +8,34 @@ export type Workspace = {
   Repos: Repo[]; Args: string[]; Conversations: string[];
 };
 export type Settings = {
-  Community: string; Enterprise: string; Upgrade: string; Root: string; Python: string; Shell: string;
+  Community: string; Enterprise: string; Upgrade: string; UpgradeUtil: string; Root: string; Python: string; Shell: string;
   Claude: string; Editor: string; Browser: string; Base: string; Remote: string; PushRemote: string;
-  DBHost: string; DBPort: string; DBUser: string; Theme: string; HTTPStart: number; GeventStart: number;
+  DBHost: string; DBPort: string; DBUser: string; Theme: string; HTTPStart: number; GeventStart: number; TextSize: number;
   ClaudeArgs: string[]; OdooArgs: string[];
 };
 export type State = { Active: string; Settings: Settings; Workspaces: Workspace[]; Templates: Workspace[] };
+export type BranchInfo = { Name: string; Exists: boolean; CheckedOut: string };
+export type RepoDiff = { Name: string; Files: number; Added: number; Removed: number; Untracked: number; Commits: number };
+export type DiffSummary = { Files: number; Added: number; Removed: number; Untracked: number; Commits: number; Repos: RepoDiff[] | null };
 export type Term = { Key: string; Kind: string; Conversation: string };
 export type TerminalEvent = { Key: string; Data: string | null; Exited: boolean };
 export type LogEvent = { ID: string; Kind: string; Text: string; Exited: boolean };
 export type Status = { Running: boolean; PID: number; Started: string };
-export type RecordData = { id?: number; description?: string; display_name?: string; name?: string; state?: string; result?: string; global_state?: string; global_result?: string; logs?: { canonical_tag?: string; message?: string; level?: string; known_error?: { id?: number } }[]; contents?: { canonical_tag?: string; content?: string }[]; children?: RecordData[]; slots?: { build?: RecordData | false }[]; commits?: { repo: string; sha: string }[] };
+export type RecordData = { id?: number; description?: string; display_name?: string; name?: string; state?: string; result?: string; global_state?: string; global_result?: string; logs?: { canonical_tag?: string; message?: string; level?: string; known_error?: { id?: number } }[]; contents?: { canonical_tag?: string; content?: string }[]; children?: RecordData[]; slots?: Slot[]; commits?: { repo: string; sha: string }[]; create_date?: string; build_time?: number; config?: string };
+export type Slot = { build?: RecordData | false; trigger?: { id: number; name: string; purpose?: string }; skipped?: boolean; manual?: boolean };
 export type Report = { URL: string; ID: string; Kind: string; Refreshed: string; CommitVerification: string; Record: RecordData; Parent?: RecordData; RelatedBuild?: RecordData };
 
 type API = {
   Snapshot(): Promise<State>;
   SaveSettings(s: Settings): Promise<void>;
   Create(w: Partial<Workspace>): Promise<Workspace>;
+  Branches(branch: string): Promise<BranchInfo[]>;
+  UpgradeUtil(): Promise<string>;
   Retry(id: string): Promise<Workspace>;
   Tab(id: string, name: string, action: string, position: number): Promise<void>;
   Reorder(ids: string[]): Promise<void>;
   Template(w: Partial<Workspace>, remove: boolean): Promise<void>;
-  Delete(id: string, trees: boolean): Promise<void>;
+  Delete(id: string, force: boolean): Promise<void>;
   Start(id: string, action: string, value: string): Promise<void>;
   Stop(id: string, kind: string): Promise<void>;
   Command(id: string, action: string, value: string): Promise<string[]>;
@@ -45,6 +51,10 @@ type API = {
   Link(id: string, pr: string, runbot: string, tags: string): Promise<void>;
   PullRequest(url: string): Promise<{ title: string; body: string; headRefName: string; baseRefName: string; headRefOid: string; state: string; reviewDecision: string; statusCheckRollup: unknown; comments: unknown; reviews: unknown }>;
   Runbot(url: string, head: string): Promise<Report>;
+  RunbotBranch(id: string): Promise<Report>;
+  RunbotBatch(id: string, batch: string): Promise<Report>;
+  RunbotBatches(id: string): Promise<RecordData[] | null>;
+  DiffStats(id: string): Promise<DiffSummary>;
   Database(id: string, action: string, path: string, confirm: string): Promise<string>;
   Ports(id: string, http: number, gevent: number): Promise<void>;
 };

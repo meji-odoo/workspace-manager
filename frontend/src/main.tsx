@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { api, copy, lines, listen, type LogEvent, type State, type Status, type Term, type Workspace } from './api';
-import { CreateForm, Dialog, Field, Menu, SettingsPage, themeOf, type MenuItem } from './forms';
+import { api, copy, lines, listen, type DiffSummary, type LogEvent, type State, type Status, type Term, type Workspace } from './api';
+import { CreateForm, Dialog, Field, Menu, Segmented, SettingsPage, textSizeOf, themeOf, type MenuItem } from './forms';
 import { Icon, Mark } from './icons';
 import { Runbot } from './runbot';
 import { TerminalPanel, terminalEvents } from './terminals';
@@ -10,13 +10,25 @@ import './style.css';
 const sections = ['Terminal', 'Claude', 'Server logs', 'Git', 'Database', 'Tests', 'Runbot'] as const;
 type Section = typeof sections[number];
 type Health = 'running' | 'error' | 'attention' | 'stopped';
+const compact = (n: number) => n >= 1000 ? (n / 1000).toFixed(n >= 10000 ? 0 : 1) + 'k' : String(n);
+const diffTitle = (d: DiffSummary) => (d.Repos ?? []).map(r => `${r.Name}: +${r.Added} −${r.Removed} in ${r.Files} files, ${r.Commits} commits${r.Untracked ? `, ${r.Untracked} untracked` : ''}`).join('\n');
+/** Lines added and removed since the base version, over every repository of the workspace. */
+function Diff({ d, full = false }: { d?: DiffSummary; full?: boolean }) {
+  if (!d || (!d.Files && !d.Untracked)) return full && d ? <span className="muted">no changes</span> : null;
+  const fmt = full ? (n: number) => n.toLocaleString() : compact;
+  return <span className="diff" title={diffTitle(d)}>
+    <span className="add">+{fmt(d.Added)}</span> <span className="del">−{fmt(d.Removed)}</span>
+    {full && <span className="muted"> in {d.Files.toLocaleString()} files · {d.Commits} commit{d.Commits === 1 ? '' : 's'}{d.Untracked ? ` · ${d.Untracked} untracked` : ''}</span>}
+  </span>;
+}
 const healthText: Record<Health, string> = { running: 'Running', error: 'Server error', attention: 'Needs attention', stopped: 'Stopped' };
 const health = (w: Workspace, badges?: Record<string, string>): Health =>
   w.Status !== 'ready' ? 'attention' : badges?.server === 'Running' ? 'running' : badges?.server === 'Server error' ? 'error' : 'stopped';
 
-function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTerminal, updateBadge, menu }: {
+function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTerminal, updateBadge, menu, diff, diffChanged }: {
   w: Workspace; visible: boolean; changed: () => Promise<void>; startTerminal: (id: string, kind: string, target?: string, prompt?: string) => Promise<Term>;
   terms: Term[]; closeTerminal: (session: Term) => Promise<void>; updateBadge: (name: string, status: string) => void; menu: MenuItem[];
+  diff?: DiffSummary; diffChanged: () => void;
 }) {
   const [section, select] = useState<Section>('Terminal');
   const [session, setSession] = useState('');
@@ -30,7 +42,7 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
   const [status,setStatus] = useState<Status>();
   const [serverError,setServerError] = useState(false);
   const [output,setOutput] = useState('');
-  const [logs,setLogs] = useState({server:'',job:''});
+  const clearers = useRef<Record<string, () => void>>({});
   const [logKind,setLogKind] = useState<'server' | 'job'>('server');
   const [problem,error] = useState('');
   const [pending,busy] = useState('');
@@ -46,14 +58,14 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
     }).catch(() => {});
     load();
     const timer = window.setInterval(() => {
+      // The server runs in a shell that outlives it, so its state is read from the shell's foreground command.
       void api().ServerStatus(w.ID,'server').then(result => {
         setStatus(result);
-        if (result.Running) updateBadge('server','Running');
+        updateBadge('server',result.Running ? 'Running' : 'Stopped');
       }).catch(() => {});
     },3000);
     const off = listen<LogEvent>('log', log => {
       if (log.ID === w.ID && (log.Kind === 'server' || log.Kind === 'job')) {
-        setLogs(old => ({...old,[log.Kind]:(old[log.Kind as 'server' | 'job'] + log.Text + (log.Exited ? '\n' : '')).slice(-262144)}));
         if (log.Exited && log.Kind === 'server') {
           setStatus(undefined);
           setServerError(log.Text.includes('exit status'));
@@ -61,9 +73,6 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
         }
       }
     });
-    for (const kind of ['server','job'] as const) {
-      void api().Log(w.ID,kind,false).then(log => setLogs(old => old[kind] ? old : {...old,[kind]:log})).catch(() => {});
-    }
     return () => {off();window.clearInterval(timer);};
   }, [w.ID]); // A mounted workspace keeps its own event stream.
   const act = async (label: string, fn: () => Promise<unknown>) => {
@@ -79,13 +88,16 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
     <button className={className} disabled={disabled || !!pending} onClick={() => void act(label,fn)}>{label}</button>;
   const server = async (mode: string) => {
     setServerError(false);
+    if (mode !== 'stop') {select('Terminal');setSession(w.ID + ':server');}
     if (mode !== 'start') await api().Stop(w.ID,'server');
     if (mode !== 'stop') await api().Start(w.ID,'server','');
     const now = await api().ServerStatus(w.ID,'server');
     setStatus(now); updateBadge('server',now.Running ? 'Running' : 'Stopped');
   };
   const run = (label: string, fn: () => Promise<unknown>) => () => void act(label, fn);
-  const matching = terms.filter(t => (t.Kind === 'claude') === (section === 'Claude'));
+  const serverTerm: Term = {Key: w.ID + ':server', Kind: 'server', Conversation: ''};
+  // The Odoo server is always the first tab of Terminal, so Start Odoo can show it and breakpoints can be answered there.
+  const matching = section === 'Claude' ? terms.filter(t => t.Kind === 'claude') : [serverTerm, ...terms.filter(t => t.Kind !== 'claude')];
   const chosen = matching.find(t => t.Key === session) ?? matching.at(-1);
   const splitWith = split ? matching.filter(t => t.Key !== chosen?.Key).at(-1) : undefined;
   const terminalArea = section === 'Terminal' || section === 'Claude';
@@ -105,7 +117,7 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
   return <article className="workspace" hidden={!visible}>
     <header className="workspaceHeading">
       <div className="topline">
-        <div className="crumb">{w.Task ? <>Task <strong>{w.Task}</strong> · </> : null}Odoo <strong>{w.Base}</strong>
+        <div className="crumb">{w.Task ? <>Task <strong>{w.Task}</strong> · </> : null}Odoo <strong>{w.Base}</strong>{diff && <> · <Diff d={diff} full/></>}
           <button className="iconButton small" aria-label="Copy branch name" title="Copy branch name" onClick={() => void copy(w.Branch)}><Icon name="copy" size={14}/></button></div>
         <div className="row">
           <button disabled={!ready || !!pending} onClick={() => void act('Opening Odoo',() => api().OpenResource(w.ID,'odoo'))}><Icon name="external"/>Open Odoo</button>
@@ -144,25 +156,33 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
         {(w.Conversations ?? []).map(id => <button key={id} disabled={!!pending || terms.some(t => t.Conversation === id)} onClick={() => void act('Resume Claude',() => launch('claude',id))}>Resume {id.slice(0,8)}</button>)}
       </div>}
       {terminalArea && matching.length > 0 && <div className="row wrap terminalTabs">
-        {matching.map((t,i) => <div className={'terminalTab' + (chosen?.Key === t.Key ? ' on' : '')} key={t.Key}><button onClick={() => setSession(t.Key)}>{t.Kind} {i + 1}</button><button aria-label="Close terminal" onClick={() => void closeTerminal(t).catch(e => error(String(e)))}><Icon name="close" size={12}/></button></div>)}
+        {matching.map((t,i) => <div className={'terminalTab' + (chosen?.Key === t.Key ? ' on' : '')} key={t.Key}>{t === serverTerm
+          ? <button onClick={() => setSession(t.Key)}><span className={'status ' + state}><i/></span>Odoo server</button>
+          : <><button onClick={() => setSession(t.Key)}>{t.Kind} {i}</button><button aria-label="Close terminal" onClick={() => void closeTerminal(t).catch(e => error(String(e)))}><Icon name="close" size={12}/></button></>}</div>)}
         <span className="grow"/>
         {matching.length > 1 && <button className="ghost" onClick={() => setSplit(!split)}>{split ? 'Single view' : 'Split view'}</button>}
         <button className="ghost" onClick={() => setExpanded(!expanded)}>{expanded ? 'Exit full screen' : 'Full screen'}</button>
       </div>}
       {terminalArea && matching.length === 0 && <div className="card emptyCard">{section === 'Claude' ? 'No conversation yet. Describe the task above and start one.' : 'No terminal open. Pick where to open one above.'}</div>}
       <div hidden={!terminalArea} className={splitWith ? 'split terminalGroup' : 'terminalGroup'}>
+        <TerminalPanel item={serverTerm} history={() => api().Log(w.ID,'server',false)} visible={visible && section === 'Terminal' && (chosen?.Key === serverTerm.Key || splitWith?.Key === serverTerm.Key)}/>
         {terms.map(t => <TerminalPanel key={t.Key} item={t} visible={visible && terminalArea && (chosen?.Key === t.Key || splitWith?.Key === t.Key)}/>)}
       </div>
-      {section === 'Server logs' && <div className="stack"><div className="row">
-        <select value={logKind} onChange={e => setLogKind(e.target.value === 'server' ? 'server' : 'job')}><option value="server">Odoo server</option><option value="job">Tests and module jobs</option></select>
-        {action('Reload',async () => {const log = await api().Log(w.ID,logKind,false);setLogs(old => ({...old,[logKind]:log}));})}
-        {action('Clear log',async () => {if (window.confirm('Clear this log?')) {await api().Log(w.ID,logKind,true);setLogs(old => ({...old,[logKind]:''}));}})}
-      </div><pre className="output logOutput">{logs[logKind] || 'No output yet.'}</pre></div>}
+      {section === 'Server logs' && <div className="row wrap">
+        <Segmented label="Output" value={logKind} options={[['server','Odoo server'],['job','Tests and module jobs']]} change={setLogKind}/>
+        <span className="hint grow">The Odoo server shell, also in Terminal. Type to answer a breakpoint(); Ctrl+C stops Odoo and keeps the shell.</span>
+        {action('Clear log',async () => {if (window.confirm('Clear this log?')) {await api().Log(w.ID,logKind,true);clearers.current[logKind]?.();}})}
+      </div>}
+      {(['server','job'] as const).map(kind => <div key={kind} className="terminalGroup" hidden={section !== 'Server logs' || logKind !== kind}>
+        <TerminalPanel item={{Key: w.ID + ':' + kind, Kind: kind, Conversation: ''}} visible={visible && section === 'Server logs' && logKind === kind}
+          history={() => api().Log(w.ID,kind,false)} clearRef={clear => {clearers.current[kind] = clear;}}/>
+      </div>)}
       {section === 'Git' && <div className="stack">
         <section className="card panel"><h3>Inspect</h3>
           <div className="row wrap"><select aria-label="Repository" value={repo} onChange={e => setRepo(e.target.value)}>{w.Repos.map(r => <option key={r.Name}>{r.Name}</option>)}</select>
             {(['status','diff','staged','branches','fetch','pull','open'] as const).map(op => <span key={op}>{action(op,async () => {
               const result = await api().Git(w.ID,repo,op,'');
+              diffChanged();
               if (op === 'status') updateBadge('git',/^((UU|AA|DD|AU|UA|DU|UD) )/m.test(result) ? 'Conflicts' : result.trim().split('\n').length > 1 ? 'Changes' : '');
               return result;
             })}</span>)}</div></section>
@@ -170,7 +190,9 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
           <Field label="File path or commit message"><input value={gitValue} onChange={e => setGitValue(e.target.value)}/></Field>
           <div className="row wrap">{(['stage','unstage','commit','push','pr-create'] as const).map(op => <span key={op}>{action(op,async () => {
             if (['commit','push','pr-create'].includes(op) && !window.confirm('Run ' + op + ' for ' + repo + '?')) return;
-            return api().Git(w.ID,repo,op,gitValue);
+            const result = await api().Git(w.ID,repo,op,gitValue);
+            diffChanged();
+            return result;
           })}</span>)}</div></section>
       </div>}
       {section === 'Database' && <div className="stack">
@@ -196,7 +218,7 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
           <Field label="Modules to install or upgrade"><input value={modules} onChange={e => setModules(e.target.value)}/></Field>
           <div className="row">{(['install','upgrade'] as const).map(op => <span key={op}>{action(op,async () => {await api().Start(w.ID,op,modules);setLogKind('job');select('Server logs');})}</span>)}</div></section>
       </div>}
-      <div hidden={section !== 'Runbot'}><Runbot w={w} updated={changed} badge={text => updateBadge('runbot',text)} send={text => launch('claude','',text)}/></div>
+      <div hidden={section !== 'Runbot'}><Runbot w={w} active={visible && section === 'Runbot'} updated={changed} badge={text => updateBadge('runbot',text)} send={text => launch('claude','',text)}/></div>
     </div>
     {config !== undefined && <Dialog title="Odoo configuration" close={() => setConfig(undefined)}><div className="stack">
       <textarea className="mono" rows={14} value={config} onChange={e => setConfig(e.target.value)} aria-label="Odoo configuration"/>
@@ -218,11 +240,22 @@ function App() {
   const [progress,setProgress] = useState('');
   const [search,setSearch] = useState('');
   const [deleting,setDeleting] = useState<Workspace>();
-  const [trees,setTrees] = useState(false);
+  const [removing,setRemoving] = useState(false);
+  const [unsaved,setUnsaved] = useState('');
   const [templateName,setTemplateName] = useState('');
   const [templateJSON,setTemplateJSON] = useState('');
   const [systemDark,setSystemDark] = useState(() => window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? true);
   const refresh = async () => {setState(await api().Snapshot());};
+  const [diffs,setDiffs] = useState<Record<string, DiffSummary>>({});
+  const loadDiff = (id: string) => void api().DiffStats(id).then(d => setDiffs(old => ({...old,[id]:d}))).catch(() => {});
+  const readyIDs = (state?.Workspaces ?? []).filter(w => w.Status === 'ready' && !w.Archived).map(w => w.ID).join(',');
+  useEffect(() => {
+    if (!readyIDs) return;
+    const all = () => readyIDs.split(',').forEach(loadDiff);
+    all();
+    const timer = window.setInterval(all, 30000);
+    return () => window.clearInterval(timer);
+  }, [readyIDs]);
   const attempt = async (fn: () => Promise<unknown>) => {
     error('');
     try {await fn();} catch(e) {error(String(e));}
@@ -249,6 +282,8 @@ function App() {
   const theme = themeOf(state?.Settings);
   const dark = theme === 'system' ? systemDark : theme === 'dark';
   useEffect(() => {document.documentElement.dataset.theme = dark ? 'dark' : 'light';}, [dark]);
+  const textSize = textSizeOf(state?.Settings);
+  useEffect(() => {document.documentElement.style.fontSize = textSize + 'px';}, [textSize]);
   const toggleTheme = () => state && void attempt(async () => {await api().SaveSettings({...state.Settings,Theme:dark ? 'light' : 'dark'});await refresh();});
   const launch = async (id: string,kind: string,target = '',prompt = '') => {
     const item = await api().Terminal(id,kind,target,prompt);
@@ -289,7 +324,7 @@ function App() {
     'separator',
     { label: 'Close', run: () => void attempt(() => tab(w.ID,'close')) },
     { label: 'Archive', run: () => void attempt(() => tab(w.ID,'archive')) },
-    { label: 'Remove workspace…', danger: true, run: () => {setDeleting(w);setTrees(false);} },
+    { label: 'Remove workspace…', danger: true, run: () => {setDeleting(w);setUnsaved('');} },
   ];
   return <div className="app">
     <aside className="sidebar">
@@ -306,7 +341,7 @@ function App() {
             return <div className={'item' + (w.ID === current?.ID && !settingsOpen ? ' on' : '')} key={w.ID}>
               <button className="itemMain" onClick={() => select(w)}>
                 <span className="itemName">{w.Pinned && <Icon name="pin" size={12}/>}{w.Name}</span>
-                <span className="itemMeta"><span className="truncate">{w.Task ? w.Task + ' · ' : ''}{w.Base}</span><span className={'status ' + h}><i/>{healthText[h]}</span></span>
+                <span className="itemMeta"><span className="truncate">{w.Task ? w.Task + ' · ' : ''}{w.Base}{diffs[w.ID]?.Files ? ' · ' : ''}<Diff d={diffs[w.ID]}/></span><span className={'status ' + h}><i/>{healthText[h]}</span></span>
               </button>
               {w.Open && !w.Archived && <button className="iconButton small itemClose" aria-label={'Close ' + w.Name} title="Close" onClick={() => void attempt(() => tab(w.ID,'close'))}><Icon name="close" size={12}/></button>}
             </div>;
@@ -327,7 +362,7 @@ function App() {
       <div className="workspaces" hidden={settingsOpen}>
         {!current && <div className="empty"><Mark/><h1>{state?.Workspaces.length ? 'Pick a workspace' : 'Create your first workspace'}</h1><p>{state?.Workspaces.length ? 'Choose one in the sidebar to pick up where you left off.' : 'Each Odoo task gets its own worktrees, database, ports and terminals.'}</p>
           <button className="primary" disabled={!state} onClick={() => openCreate()}><Icon name="plus"/>New workspace</button></div>}
-        {state?.Workspaces.map(w => <WorkspaceView key={w.ID} w={w} visible={w.ID === current?.ID} changed={refresh} menu={workspaceMenu(w)}
+        {state?.Workspaces.map(w => <WorkspaceView key={w.ID} w={w} visible={w.ID === current?.ID} changed={refresh} menu={workspaceMenu(w)} diff={diffs[w.ID]} diffChanged={() => loadDiff(w.ID)}
           terms={terms[w.ID] ?? []} startTerminal={launch} updateBadge={(name,status) => setBadges(old => ({...old,[w.ID]:{...old[w.ID],[name]:status}}))}
           closeTerminal={async term => {await api().TerminalClose(term.Key);setTerms(old => ({...old,[w.ID]:old[w.ID]?.filter(t => t.Key !== term.Key) ?? []}));}}/>)}
       </div>
@@ -355,11 +390,23 @@ function App() {
         <button onClick={() => void attempt(async () => {await api().Template({...JSON.parse(templateJSON),ID:''},false);await refresh();})}>Save as new template</button></div>
     </div></Dialog>}
     {deleting && <Dialog title={'Remove ' + deleting.Name} close={() => setDeleting(undefined)}><div className="stack">
-      <p>Remove this workspace from the manager. Its database, branches, logs, configuration and Claude history stay on disk.</p>
-      <label className="check"><input type="checkbox" checked={trees} onChange={e => setTrees(e.target.checked)}/>Also remove clean linked worktrees</label>
-      {trees && <pre className="output">{deleting.Repos.map(r => r.Path).join('\n')}</pre>}
-      {problem && <pre className="error">{problem}</pre>}
-      <div className="row end"><button onClick={() => setDeleting(undefined)}>Cancel</button><button className="danger solid" onClick={() => void attempt(async () => {await api().Delete(deleting.ID,trees);await refresh();setDeleting(undefined);if (deleting.ID === active) setActive(tabs.find(w => w.ID !== active)?.ID ?? '');})}>Remove workspace</button></div>
+      <p>Odoo, tests and the terminals of this workspace are stopped, {deleting.DBManaged ? <>its database <code>{deleting.Database}</code> is dropped, </> : null}then its worktrees and its folder are deleted:</p>
+      <pre className="output">{deleting.Path}</pre>
+      <p className="hint">Kept: the branches{deleting.Branch ? <> (<code>{deleting.Branch}</code>)</> : null}{deleting.DBManaged ? null : <> and the database <code>{deleting.Database}</code>, which this workspace did not create</>}.</p>
+      {unsaved && <pre className="error">{unsaved.replace(/^Error: /, '').replace('unsaved work: ', 'Unsaved work will be lost: ').replaceAll('; ', '\n')}</pre>}
+      <div className="row end"><button onClick={() => setDeleting(undefined)}>Cancel</button>
+        <button className="danger solid" disabled={removing} onClick={() => void (async () => {
+          setRemoving(true);
+          try {
+            await api().Delete(deleting.ID, !!unsaved);
+            setDeleting(undefined);
+            if (deleting.ID === active) setActive(tabs.find(w => w.ID !== active)?.ID ?? '');
+            setTerms(old => { const next = {...old}; delete next[deleting.ID]; return next; });
+          } catch (e) {
+            // Only uncommitted work asks for a second click; anything else is shown as is.
+            if (String(e).includes('unsaved work')) setUnsaved(String(e)); else error(String(e));
+          } finally { setRemoving(false); await refresh(); }
+        })()}>{removing ? 'Removing…' : unsaved ? 'Remove anyway' : 'Remove workspace'}</button></div>
     </div></Dialog>}
   </div>;
 }

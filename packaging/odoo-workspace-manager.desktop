@@ -7,3 +7,4 @@ Icon=odoo-workspace-manager
 Terminal=false
 Categories=Development;IDE;
 StartupNotify=true
+StartupWMClass=odoo-workspace-manager

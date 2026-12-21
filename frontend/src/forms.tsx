@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { api, lines, type Settings, type State, type Workspace } from './api';
+import { api, lines, type BranchInfo, type Repo, type Settings, type State, type Workspace } from './api';
 import { Icon, type IconName } from './icons';
 
 export function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
-  return <label className="field"><span className="fieldLabel">{label}</span>{children}{hint && <span className="hint">{hint}</span>}</label>;
+  const control = <label className="field"><span className="fieldLabel">{label}</span>{children}</label>;
+  return hint ? <div className="field">{control}<span className="hint">{hint}</span></div> : control;
 }
 export function Dialog({ title, close, children, wide = false }: { title: string; close: () => void; children: ReactNode; wide?: boolean }) {
   useEffect(() => {
@@ -52,14 +53,41 @@ function Switch({ label, checked, change }: { label: string; checked: boolean; c
   </label>;
 }
 
+type Choice = 'local' | 'new' | 'base' | 'skip';
+type Plan = { name: string; info?: BranchInfo; choice: Choice }[];
+const repoLabel: Record<string, string> = { community: 'Community', enterprise: 'Enterprise', upgrade: 'Upgrade' };
+
+/** One line per repository: an existing branch is used as is; a missing one is created or replaced by the base version. */
+function BranchPlan({ branch, base, plan, change }: { branch: string; base: string; plan: Plan; change: (name: string, choice: Choice) => void }) {
+  const missing = plan.filter(p => !p.info?.Exists);
+  return <div className="stack">
+    <p>{missing.length === plan.length
+      ? <>The branch <code>{branch}</code> does not exist in any local repository yet. Choose where to create it; the other repositories switch to the <strong>{base}</strong> branch.</>
+      : <>The branch <code>{branch}</code> is missing in {missing.map(p => repoLabel[p.name]).join(' and ')}. Choose what those repositories should check out.</>}</p>
+    <div className="card planList">{plan.map(p => <div className="planRow" key={p.name}>
+      <strong>{repoLabel[p.name]}</strong>
+      {p.info?.Exists
+        ? <div className="stack tight"><span className="status running"><i/>Existing local branch</span>
+          {p.info.CheckedOut && <span className="hint">Also checked out in {p.info.CheckedOut}. Both folders will share it: a commit in one shows as changes in the other.</span>}</div>
+        : <Segmented label={repoLabel[p.name] + ' checkout'} value={p.choice} change={v => change(p.name, v)}
+          options={[['new', 'Create ' + branch], ['base', 'Base ' + base], ...(p.name === 'upgrade' ? [['skip', 'Leave out'] as [Choice, string]] : [])]}/>}
+    </div>)}</div>
+  </div>;
+}
+
 export function CreateForm({ state, seed, onCreate, close }: { state: State; seed?: Partial<Workspace>; onCreate: (w: Partial<Workspace>) => Promise<void>; close: () => void }) {
   const [w, set] = useState<Partial<Workspace>>({
-    Name: '', Base: state.Settings.Base, Branch: '', Python: state.Settings.Python, DBMode: '', Demo: true, AutoServer: true, AutoClaude: false,
+    Name: '', Base: state.Settings.Base, Branch: '', Python: state.Settings.Python, DBMode: '', Demo: true, AutoServer: true, AutoClaude: true,
     ...seed, Path: '', Database: '', HTTP: 0, Gevent: 0,
   });
   const [pending, busy] = useState(false);
   const [problem, error] = useState('');
   const [advanced, showAdvanced] = useState(false);
+  const [upgrade, setUpgrade] = useState(false);
+  const [utilStatus, setUtilStatus] = useState('');
+  const [plan, setPlan] = useState<Plan>();
+  const configured = (['community', 'enterprise', 'upgrade'] as const).filter(name =>
+    name === 'community' ? true : name === 'enterprise' ? !!state.Settings.Enterprise : !!state.Settings.Upgrade);
   const update = (patch: Partial<Workspace>) => set(old => ({...old, ...patch}));
   const text = (label: string, key: keyof Workspace, placeholder = '', required = false, hint = '') =>
     <Field label={label} hint={hint}><input required={required} placeholder={placeholder} value={String(w[key] ?? '')} onChange={e => update({[key]: e.target.value})}/></Field>;
@@ -67,8 +95,37 @@ export function CreateForm({ state, seed, onCreate, close }: { state: State; see
     error(''); busy(true);
     try { await fn(); } catch (e) { error(String(e)); } finally { busy(false); }
   };
+  const toggleUpgrade = (on: boolean) => {
+    setUpgrade(on); setUtilStatus('');
+    if (on) void api().UpgradeUtil().then(path => setUtilStatus('ok:' + path)).catch(e => setUtilStatus('error:' + String(e)));
+  };
+  const repos = (choices: Plan): Repo[] => choices.filter(p => p.choice !== 'skip').map(p => ({ Name: p.name, Mode: p.choice, Branch: '', Base: '', Remote: '', Path: '' }));
+  const submit = async () => {
+    const branch = w.Branch?.trim() ?? '';
+    // A pull request or an imported folder decides its own checkouts on the server.
+    if (w.PR || w.Path) return onCreate({...w, Repos: []});
+    if (!branch) return onCreate({...w, Branch: '', Repos: repos(configured.map(name => ({ name, choice: name === 'upgrade' && !upgrade ? 'skip' : 'base' })))});
+    const infos = await api().Branches(branch);
+    const next: Plan = configured.map(name => {
+      const info = infos.find(i => i.Name === name);
+      const choice: Choice = info?.Exists ? 'local' : name === 'upgrade' ? (upgrade ? 'base' : 'skip') : 'base';
+      return { name, info, choice };
+    });
+    // Ask only when an included repository lacks the branch. With no branch anywhere, suggest creating it in Community.
+    if (!next.some(p => p.info?.Exists)) next[0].choice = 'new';
+    if (next.every(p => p.info?.Exists || (p.name === 'upgrade' && !upgrade))) return onCreate({...w, Branch: branch, Repos: repos(next)});
+    setPlan(next);
+  };
+  if (plan) return <Dialog title="Where should the branch go?" close={close} wide>
+    <form className="stack" onSubmit={e => { e.preventDefault(); void attempt(() => onCreate({...w, Branch: w.Branch?.trim(), Repos: repos(plan)})); }}>
+      <BranchPlan branch={w.Branch?.trim() ?? ''} base={w.Base ?? ''} plan={plan} change={(name, choice) => setPlan(plan.map(p => p.name === name ? {...p, choice} : p))}/>
+      {problem && <pre className="error">{problem}</pre>}
+      <footer className="row spread"><button type="button" onClick={() => { setPlan(undefined); error(''); }}>Back</button>
+        <button className="primary" disabled={pending}>{pending ? 'Creating…' : 'Create workspace'}</button></footer>
+    </form>
+  </Dialog>;
   return <Dialog title="New workspace" close={close} wide>
-    <form onSubmit={e => { e.preventDefault(); void attempt(() => onCreate({...w, Repos: []})); }} className="stack">
+    <form onSubmit={e => { e.preventDefault(); void attempt(submit); }} className="stack">
       {state.Templates.length > 0 && <Field label="Start from a template"><select defaultValue="" onChange={e => {
         const template = state.Templates.find(t => t.ID === e.target.value);
         if (template) update({...template, Name: '', Branch: '', Task: ''});
@@ -78,7 +135,7 @@ export function CreateForm({ state, seed, onCreate, close }: { state: State; see
         <div className="formgrid">
           {text('Task name', 'Name', 'Fix POS order refund', true)}{text('Task ID', 'Task', '6122997')}
           {text('Base version', 'Base', '19.0', true)}
-          {text('Branch (optional)', 'Branch', 'Generated from task details', false, 'Reused if it already exists locally or on a remote.')}
+          {text('Branch (optional)', 'Branch', 'Leave empty to use the base version', false, 'An existing local branch is used, even if it is checked out in your main folder. Otherwise you choose where to create it.')}
         </div>
         <div className="row align-end">{text('Pull request URL (optional)', 'PR', 'https://github.com/odoo/odoo/pull/…')}
           <button type="button" disabled={pending || !w.PR} onClick={() => void attempt(async () => {
@@ -86,6 +143,15 @@ export function CreateForm({ state, seed, onCreate, close }: { state: State; see
             update({Name: pr.title, Base: pr.baseRefName, Branch: pr.headRefName});
           })}>Load PR</button>
         </div>
+      </section>
+      <section className="formSection">
+        <h3>Repositories</h3>
+        <p className="hint">{configured.filter(n => n !== 'upgrade').map(n => repoLabel[n]).join(' and ')} are always included.</p>
+        {configured.includes('upgrade') && <>
+          <Switch label="Include Upgrade (needs upgrade-util)" checked={upgrade} change={toggleUpgrade}/>
+          {utilStatus.startsWith('ok:') && <span className="status running"><i/>upgrade-util found at {utilStatus.slice(3)}</span>}
+          {utilStatus.startsWith('error:') && <pre className="error">{utilStatus.slice(6)}</pre>}
+        </>}
       </section>
       <section className="formSection">
         <h3>Database</h3>
@@ -117,7 +183,7 @@ export function CreateForm({ state, seed, onCreate, close }: { state: State; see
         </div>
       </section>}
       {problem && <pre className="error">{problem}</pre>}
-      <footer className="row end"><button type="button" onClick={close}>Cancel</button><button className="primary" disabled={pending}>{pending ? 'Creating…' : 'Create workspace'}</button></footer>
+      <footer className="row end"><button type="button" onClick={close}>Cancel</button><button className="primary" disabled={pending}>{pending ? 'Checking…' : 'Create workspace'}</button></footer>
     </form>
   </Dialog>;
 }
@@ -128,14 +194,15 @@ const settingCards: { title: string; intro: string; rows: Row[] }[] = [
     { key: 'Community', label: 'Community', placeholder: '/home/you/odoo/community', hint: 'Required.' },
     { key: 'Enterprise', label: 'Enterprise', placeholder: 'Leave empty to skip Enterprise' },
     { key: 'Upgrade', label: 'Upgrade', placeholder: 'Leave empty to skip Upgrade' },
-    { key: 'Root', label: 'Workspaces folder', placeholder: '/home/you/odoo-git-worktrees', hint: 'New workspaces are created here.' },
+    { key: 'UpgradeUtil', label: 'Upgrade util', placeholder: 'Next to the Upgrade folder', hint: 'Needed to run upgrade scripts when a workspace includes Upgrade.' },
+    { key: 'Root', label: 'Workspaces folder', placeholder: '/home/you/odoo/odoo-git-worktrees', hint: 'New workspaces are created here.' },
   ]},
   { title: 'Running Odoo', intro: 'Defaults for new workspaces. Each workspace can still change them.', rows: [
     { key: 'Base', label: 'Default version', placeholder: '19.0' },
     { key: 'Python', label: 'Python', placeholder: '/home/you/odoo/venv/bin/python', hint: 'Required. The interpreter of your Odoo virtual environment.' },
     { key: 'HTTPStart', label: 'First HTTP port', hint: 'Each new workspace takes the next free port from here.' },
     { key: 'GeventStart', label: 'First gevent port' },
-    { key: 'OdooArgs', label: 'Extra Odoo options', multiline: true, hint: 'One per line, added to every server, for example --dev=xml.' },
+    { key: 'OdooArgs', label: 'Extra Odoo options', multiline: true, hint: 'One per line, added to every server. The server already runs with --dev=all unless you set another --dev here.' },
   ]},
   { title: 'PostgreSQL', intro: 'Leave everything empty to use the local socket with your own user. Passwords are never stored: use peer authentication or ~/.pgpass.', rows: [
     { key: 'DBHost', label: 'Host or socket', placeholder: 'Local socket' },
@@ -151,11 +218,12 @@ const settingCards: { title: string; intro: string; rows: Row[] }[] = [
     { key: 'ClaudeArgs', label: 'Extra arguments', multiline: true, hint: 'One per line.' },
   ]},
   { title: 'Programs', intro: 'Used by the Open editor, Open Odoo and terminal actions.', rows: [
-    { key: 'Shell', label: 'Shell', placeholder: '/bin/bash' },
+    { key: 'Shell', label: 'Shell', placeholder: '/usr/bin/fish', hint: 'Every terminal starts with the workspace virtual environment active.' },
     { key: 'Editor', label: 'Editor', placeholder: '/usr/bin/code' },
     { key: 'Browser', label: 'Browser', placeholder: 'System default' },
   ]},
 ];
+export const textSizeOf = (s?: Settings) => s?.TextSize || 16;
 export const themeOf = (s?: Settings) => s?.Theme === 'light' || s?.Theme === 'system' ? s.Theme : 'dark';
 
 const normalize = (s: Settings): Settings => ({...s, ClaudeArgs: lines(s.ClaudeArgs?.join('\n') ?? ''), OdooArgs: lines(s.OdooArgs?.join('\n') ?? '')});
@@ -198,6 +266,10 @@ export function SettingsPage({ initial: raw, close, saved }: { initial: Settings
         <header><h2>Appearance</h2></header>
         <div className="settingRow"><span className="settingLabel">Theme</span>
           <div className="settingControl"><Segmented label="Theme" value={themeOf(value)} options={[['light','Light'],['dark','Dark'],['system','System']]} change={Theme => set({...value, Theme})}/></div>
+        </div>
+        <div className="settingRow"><span className="settingLabel">Text size</span>
+          <div className="settingControl"><Segmented label="Text size" value={String(textSizeOf(value))} options={[['14','Normal'],['16','Large'],['18','Larger']]} change={size => set({...value, TextSize: Number(size)})}/>
+            <span className="hint">Scales the whole window. Terminals have their own size: Ctrl+= and Ctrl+− in a terminal.</span></div>
         </div>
       </section>
       {settingCards.map(card => <section className="card settingsCard" key={card.title}>

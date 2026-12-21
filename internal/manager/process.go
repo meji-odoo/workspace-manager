@@ -2,6 +2,7 @@ package manager
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -64,6 +66,12 @@ func (m *Manager) active(id string) bool {
 func (m *Manager) ServerStatus(id, kind string) ProcessStatus {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if kind == "server" {
+		if pid := m.serverPID(id); pid != 0 {
+			return ProcessStatus{true, pid, m.terminals[serverKey(id)].started}
+		}
+		return ProcessStatus{}
+	}
 	if p := m.processes[id+":"+kind]; p != nil {
 		return ProcessStatus{true, p.cmd.Process.Pid, p.started}
 	}
@@ -86,13 +94,54 @@ func validateExtra(args []string) error {
 
 var moduleName = regexp.MustCompile(`^[a-zA-Z0-9_]+$`)
 
+// demoFlag follows Odoo's defaults: up to saas-18.2 demo data is installed unless --without-demo is given;
+// from saas-18.3 (so 19.0 and master) it is skipped unless --with-demo is given.
+func demoFlag(base string, demo bool) string {
+	version := strings.TrimPrefix(base, "saas-")
+	majorText, minorText, _ := strings.Cut(version, ".")
+	major, _ := strconv.Atoi(majorText)
+	minor, _ := strconv.Atoi(minorText)
+	optIn := base == "master" || major > 18 || major == 18 && minor >= 3
+	switch {
+	case optIn && demo:
+		return "--with-demo"
+	case optIn || demo:
+		return ""
+	case major == 18 && minor > 0:
+		return "--without-demo=True"
+	default:
+		return "--without-demo=all"
+	}
+}
+
+// venvEnv puts the workspace's virtual environment first on PATH, like sourcing its activate script.
+func venvEnv(python string) []string {
+	bin := filepath.Dir(python)
+	return []string{"VIRTUAL_ENV=" + filepath.Dir(bin), "VIRTUAL_ENV_PROMPT=" + filepath.Base(filepath.Dir(bin)), "PATH=" + bin + ":" + os.Getenv("PATH")}
+}
+
+// databaseInitialized tells whether Odoo is already installed in the workspace database.
+func databaseInitialized(s Settings, w Workspace) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := pg(ctx, withDB(s, w), "psql", "-XtAc", "select 1 from information_schema.tables where table_name = 'ir_module_module'", "--dbname="+w.Database)
+	return err == nil && strings.TrimSpace(out) == "1"
+}
+
 func odooCommand(w Workspace, s Settings, action, value string) ([]string, error) {
+	return odooCommandFor(w, s, action, value, false)
+}
+
+// odooCommandFor builds a command as short as a hand-typed one. It runs from the Community worktree,
+// so paths are relative to it. Flags are only added when they differ from Odoo's defaults or are
+// needed to keep workspaces apart. initialized says the database already has Odoo installed, so
+// the server does not reinstall modules on every start.
+func odooCommandFor(w Workspace, s Settings, action, value string, initialized bool) ([]string, error) {
 	s = withDB(s, w)
-	community := filepath.Join(w.Path, "community")
-	paths := []string{filepath.Join(community, "odoo", "addons"), filepath.Join(community, "addons")}
+	paths := []string{"addons"}
 	for _, r := range w.Repos {
 		if r.Name == "enterprise" {
-			paths = append(paths, r.Path)
+			paths = append(paths, "../enterprise")
 		}
 	}
 	major, _ := strconv.Atoi(strings.Split(strings.TrimPrefix(w.Base, "saas-"), ".")[0])
@@ -100,32 +149,59 @@ func odooCommand(w Workspace, s Settings, action, value string) ([]string, error
 	if major > 0 && major <= 15 {
 		portFlag = "--longpolling-port"
 	}
-	args := []string{w.Python, filepath.Join(community, "odoo-bin"), "--config=" + filepath.Join(w.Path, "config", "odoo.conf"), "--database=" + w.Database, "--data-dir=" + filepath.Join(w.Path, "data"), "--addons-path=" + strings.Join(paths, ","), "--http-interface=127.0.0.1", "--http-port=" + strconv.Itoa(w.HTTP), portFlag + "=" + strconv.Itoa(w.Gevent), "--db-filter=^" + w.Database + "$"}
+	args := []string{w.Python, "odoo-bin", "--addons-path=" + strings.Join(paths, ","), "-d", w.Database}
+	if conf, err := os.ReadFile(filepath.Join(w.Path, "config", "odoo.conf")); err == nil && strings.TrimSpace(string(conf)) != "[options]" && strings.TrimSpace(string(conf)) != "" {
+		args = append(args, "--config=../config/odoo.conf")
+	}
+	// Each workspace keeps its filestore and sessions next to its worktrees.
+	args = append(args, "--data-dir=../data")
+	if w.HTTP != 0 && w.HTTP != 8069 {
+		args = append(args, "--http-port="+strconv.Itoa(w.HTTP))
+	}
+	if w.Gevent != 0 && w.Gevent != 8072 {
+		args = append(args, portFlag+"="+strconv.Itoa(w.Gevent))
+	}
 	for _, p := range [][2]string{{"--db_host", s.DBHost}, {"--db_port", s.DBPort}, {"--db_user", s.DBUser}} {
 		if p[1] != "" {
 			args = append(args, p[0]+"="+p[1])
 		}
 	}
-	if !w.Demo {
-		demo := "--without-demo=all"
-		if w.Base == "master" || major >= 19 {
-			demo = "--without-demo=True"
-		}
-		args = append(args, demo)
+	if flag := demoFlag(w.Base, w.Demo); flag != "" {
+		args = append(args, flag)
 	}
 	extra := append(append([]string{}, s.OdooArgs...), w.Args...)
 	if err := validateExtra(extra); err != nil {
 		return nil, err
 	}
 	args = append(args, extra...)
+	for _, r := range w.Repos {
+		if r.Name != "upgrade" || slices.ContainsFunc(extra, func(a string) bool { return strings.HasPrefix(a, "--upgrade-path") }) {
+			continue
+		}
+		util, err := checkUpgradeUtil(s)
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, "--upgrade-path="+filepath.Join(util, "src")+",../upgrade/migrations")
+	}
 	switch action {
 	case "server":
-		modules := w.Modules
-		if modules == "" && w.DBManaged && w.DBMode == "" {
-			modules = "base,web"
+		hasFlag := func(flag string) bool {
+			return slices.ContainsFunc(extra, func(a string) bool { return a == flag || strings.HasPrefix(a, flag+"=") })
 		}
-		if modules != "" {
-			args = append(args, "--init="+modules)
+		// Developer mode, and no request time limit so a breakpoint can wait, unless chosen in the extra options.
+		if !hasFlag("--dev") {
+			args = append(args, "--dev=all")
+		}
+		if !hasFlag("--limit-time-real") {
+			args = append(args, "--limit-time-real=123456")
+		}
+		if !initialized {
+			modules := w.Modules
+			if modules == "" {
+				modules = "base"
+			}
+			args = append(args, "-i", modules)
 		}
 	case "test":
 		if value == "" {
@@ -182,7 +258,7 @@ func (m *Manager) Command(id, action, value string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return odooCommand(w, s, action, value)
+	return odooCommandFor(w, s, action, value, action == "server" && databaseInitialized(s, w))
 }
 func (m *Manager) Config(id, contents string, write bool) (string, error) {
 	m.mutation.Lock()
@@ -229,15 +305,7 @@ type LogEvent struct {
 	ID, Kind, Text string
 	Exited         bool
 }
-type eventWriter struct {
-	m        *Manager
-	id, kind string
-}
 
-func (e eventWriter) Write(p []byte) (int, error) {
-	e.m.event("log", LogEvent{ID: e.id, Kind: e.kind, Text: string(bytes.ToValidUTF8(p, []byte("�")))})
-	return len(p), nil
-}
 func (m *Manager) Start(id, action, value string) error {
 	m.mutation.Lock()
 	defer m.mutation.Unlock()
@@ -252,7 +320,7 @@ func (m *Manager) Start(id, action, value string) error {
 	if err != nil {
 		return err
 	}
-	args, err := odooCommand(w, s, action, value)
+	args, err := odooCommandFor(w, s, action, value, action == "server" && databaseInitialized(s, w))
 	if err != nil {
 		return err
 	}
@@ -262,18 +330,15 @@ func (m *Manager) Start(id, action, value string) error {
 	if err = ensureConfig(w); err != nil {
 		return err
 	}
-	kind := "job"
 	if action == "server" {
-		kind = "server"
+		return m.startServer(s, w, args)
 	}
+	kind := "job"
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	key := id + ":" + kind
-	if m.processes[id+":server"] != nil || m.processes[id+":job"] != nil {
+	if m.serverPID(id) != 0 || m.processes[key] != nil {
 		return errors.New("stop the current Odoo process before starting another in this workspace")
-	}
-	if kind == "server" && (!available(w.HTTP) || !available(w.Gevent)) {
-		return errors.New("a workspace port is now occupied")
 	}
 	file, err := os.OpenFile(filepath.Join(w.Path, "logs", kind+".log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
@@ -281,32 +346,52 @@ func (m *Manager) Start(id, action, value string) error {
 	}
 	cmd := exec.Command(args[0], args[1:]...)
 	cmd.Dir = filepath.Join(w.Path, "community")
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGTERM}
-	cmd.WaitDelay = 2 * time.Second
-	cmd.Stdout = io.MultiWriter(file, eventWriter{m, id, kind})
-	cmd.Stderr = cmd.Stdout
-	if err = cmd.Start(); err != nil {
+	cmd.Env = append(os.Environ(), append([]string{"TERM=xterm-256color"}, venvEnv(w.Python)...)...)
+	// A terminal of its own lets a breakpoint() or input() in a test be answered from the Server logs tab.
+	// The PTY starts a new session, so the job leads its own process group, as stop() expects.
+	pt, err := pty.StartWithAttrs(cmd, &pty.Winsize{Rows: 30, Cols: 160}, &syscall.SysProcAttr{Setsid: true, Setctty: true, Pdeathsig: syscall.SIGTERM})
+	if err != nil {
 		file.Close()
 		return err
 	}
-	p := &process{cmd: cmd, done: make(chan struct{}), started: time.Now()}
-	m.processes[key] = p
+	t := &terminal{process: process{cmd: cmd, done: make(chan struct{}), started: time.Now()}, file: pt}
+	m.processes[key] = &t.process
+	m.terminals[key] = t
+	m.event("terminal", TerminalEvent{Key: key, Data: []byte(fmt.Sprintf("\r\n\x1b[2m$ %s %s\x1b[0m\r\n", action, strings.Join(args[2:], " ")))})
 	go func() {
+		buf := make([]byte, 8192)
+		for {
+			n, err := pt.Read(buf)
+			if n > 0 {
+				chunk := append([]byte{}, buf[:n]...)
+				_, _ = file.Write(chunk)
+				m.event("terminal", TerminalEvent{Key: key, Data: chunk})
+			}
+			if err != nil {
+				break
+			}
+		}
 		err := cmd.Wait()
 		file.Close()
+		pt.Close()
 		m.mu.Lock()
 		delete(m.processes, key)
-		close(p.done)
+		delete(m.terminals, key)
+		close(t.done)
 		m.mu.Unlock()
-		msg := fmt.Sprintf("%s finished in %s", action, time.Since(p.started).Round(time.Second))
+		msg := fmt.Sprintf("%s finished in %s", action, time.Since(t.started).Round(time.Second))
 		if err != nil {
 			msg += " · " + err.Error()
 		}
+		m.event("terminal", TerminalEvent{Key: key, Data: []byte("\r\n\x1b[2m" + msg + "\x1b[0m\r\n")})
 		m.event("log", LogEvent{ID: id, Kind: kind, Text: msg, Exited: true})
 	}()
 	return nil
 }
 func (m *Manager) Stop(id, kind string) error {
+	if kind == "server" {
+		return m.stopServer(id)
+	}
 	m.mu.Lock()
 	p := m.processes[id+":"+kind]
 	if p != nil {
@@ -402,13 +487,11 @@ func (m *Manager) Terminal(id, kind, target, prompt string) (TerminalInfo, error
 				return info, errors.New("repository is not in this workspace")
 			}
 		}
-		bin := filepath.Dir(w.Python)
 		shell := s.Shell
 		if shell == "" {
 			shell = "/bin/bash"
 		}
 		args = []string{shell, "-i"}
-		env = append(env, "VIRTUAL_ENV="+filepath.Dir(bin), "PATH="+bin+":"+os.Getenv("PATH"))
 		if filepath.Base(shell) == "fish" {
 			args = append(args, "-C", `if test -f "$VIRTUAL_ENV/bin/activate.fish"; source "$VIRTUAL_ENV/bin/activate.fish"; end`)
 		}
@@ -418,6 +501,7 @@ func (m *Manager) Terminal(id, kind, target, prompt string) (TerminalInfo, error
 		if err = ensureConfig(w); err != nil {
 			return info, err
 		}
+		dir = filepath.Join(w.Path, "community")
 		args, err = odooCommand(w, s, "shell", "")
 		if err != nil {
 			return info, err
@@ -432,7 +516,11 @@ func (m *Manager) Terminal(id, kind, target, prompt string) (TerminalInfo, error
 				return info, errors.New("Claude arguments cannot expand workspace access or bypass permissions")
 			}
 		}
-		args = append([]string{s.Claude}, s.ClaudeArgs...)
+		// Claude starts in the workspace (the wrapper's ODOO_BASE) with the same access as a normal session:
+		// the folder holding the Odoo clones. It includes their .git folders, which the worktrees' .git files
+		// point to, so git works inside the sandbox.
+		args = []string{s.Claude, "--add-dir", filepath.Dir(s.Community)}
+		args = append(args, s.ClaudeArgs...)
 		if target != "" {
 			found := false
 			for _, session := range w.Conversations {
@@ -457,6 +545,7 @@ func (m *Manager) Terminal(id, kind, target, prompt string) (TerminalInfo, error
 	}
 	cmd := exec.Command(args[0], args[1:]...)
 	cmd.Dir = dir
+	env = append(venvEnv(w.Python), env...)
 	cmd.Env = append(os.Environ(), append([]string{"TERM=xterm-256color"}, env...)...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGHUP}
 	pt, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 24, Cols: 100})
@@ -515,7 +604,51 @@ func (m *Manager) TerminalResize(key string, rows, cols int) error {
 	if t == nil {
 		return nil
 	}
-	return pty.Setsize(t.file, &pty.Winsize{Rows: uint16(rows), Cols: uint16(cols)})
+	if err := pty.Setsize(t.file, &pty.Winsize{Rows: uint16(rows), Cols: uint16(cols)}); err != nil {
+		return err
+	}
+	// The kernel tells only the terminal's foreground process group about the new size. Programs
+	// started in a session of their own, like Claude under `bwrap --new-session`, would keep the
+	// size they started with, so every process of the terminal is told.
+	for _, pid := range descendants(t.cmd.Process.Pid) {
+		_ = syscall.Kill(pid, syscall.SIGWINCH)
+	}
+	return nil
+}
+
+// descendants lists the processes below pid, from /proc.
+func descendants(pid int) []int {
+	children := map[int][]int{}
+	entries, _ := os.ReadDir("/proc")
+	for _, e := range entries {
+		child, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue
+		}
+		stat, err := os.ReadFile(filepath.Join("/proc", e.Name(), "stat"))
+		if err != nil {
+			continue
+		}
+		// The command name is in parentheses and may contain spaces: the parent PID follows the last ")".
+		fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+		if len(fields) < 2 {
+			continue
+		}
+		if parent, err := strconv.Atoi(fields[1]); err == nil {
+			children[parent] = append(children[parent], child)
+		}
+	}
+	var result []int
+	queue := []int{pid}
+	for len(queue) > 0 {
+		next := queue[0]
+		queue = queue[1:]
+		for _, c := range children[next] {
+			result = append(result, c)
+			queue = append(queue, c)
+		}
+	}
+	return result
 }
 func (m *Manager) TerminalClose(key string) {
 	m.mu.Lock()

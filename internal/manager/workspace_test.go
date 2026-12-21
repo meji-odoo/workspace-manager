@@ -2,10 +2,14 @@ package manager
 
 import (
 	"context"
+	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -86,14 +90,17 @@ func TestIndependentWorktreesAndSafeRemoval(t *testing.T) {
 	if err := os.WriteFile(tracked, []byte("changed"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Delete(a.ID, true); err == nil {
-		t.Fatal("dirty worktree removal succeeded")
+	if err := m.Delete(a.ID, false); err == nil || !strings.Contains(err.Error(), "uncommitted changes") {
+		t.Fatalf("dirty worktree removal: %v", err)
 	}
 	if got := runGit(t, s.Community, "status", "--porcelain"); got != "" {
 		t.Fatal(got)
 	}
-	if err := m.Delete(b.ID, true); err != nil {
+	if err := m.Delete(b.ID, false); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := os.Stat(b.Path); !os.IsNotExist(err) {
+		t.Fatalf("workspace folder still exists: %v", err)
 	}
 	if _, err := os.Stat(b.Repos[0].Path); !os.IsNotExist(err) {
 		t.Fatalf("removed worktree still exists: %v", err)
@@ -132,7 +139,7 @@ func TestFailureRecoveryAndLocalBranch(t *testing.T) {
 	if runGit(t, recovered.Repos[0].Path, "branch", "--show-current") != "saved" {
 		t.Fatal("retry replaced an existing checkout")
 	}
-	if err = reopened.Delete(w.ID, true); err != nil {
+	if err = reopened.Delete(w.ID, false); err != nil {
 		t.Fatal(err)
 	}
 	if runGit(t, s.Community, "branch", "--list", "saved") != "saved" {
@@ -148,12 +155,12 @@ func TestPortAndCommandValidation(t *testing.T) {
 	if _, err := allocate(listener.Addr().(*net.TCPAddr).Port, 0, map[int]bool{}); err == nil {
 		t.Fatal("occupied port allocated")
 	}
-	w := Workspace{Path: "/work/x", Base: "15.0", Python: "/env/bin/python", Database: "wm_x", HTTP: 8069, Gevent: 8072, Args: []string{"--dev=all"}}
+	w := Workspace{Path: "/work/x", Base: "15.0", Python: "/env/bin/python", Database: "wm_x", HTTP: 8069, Gevent: 8073, Args: []string{"--dev=all"}}
 	args, err := odooCommand(w, Settings{}, "test", "/point_of_sale:TestPOS")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, required := range []string{"--longpolling-port=8072", "--stop-after-init", "--test-tags=/point_of_sale:TestPOS", "--without-demo=all"} {
+	for _, required := range []string{"--longpolling-port=8073", "--stop-after-init", "--test-tags=/point_of_sale:TestPOS", "--without-demo=all"} {
 		if !strings.Contains(strings.Join(args, " "), required) {
 			t.Fatalf("missing %s: %v", required, args)
 		}
@@ -170,7 +177,7 @@ func TestProcessIsolation(t *testing.T) {
 	a := createFixture(t, m, "server-a")
 	b := createFixture(t, m, "server-b")
 	for _, w := range []Workspace{a, b} {
-		if err := os.WriteFile(filepath.Join(w.Path, "community", "odoo-bin"), []byte("while true; do sleep 1; done\n"), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(w.Path, "community", "odoo-bin"), []byte("#!/bin/sh\nwhile true; do sleep 1; done\n"), 0700); err != nil {
 			t.Fatal(err)
 		}
 		if err := m.Start(w.ID, "server", ""); err != nil {
@@ -187,6 +194,230 @@ func TestProcessIsolation(t *testing.T) {
 		t.Fatalf("immediate restart: %v", err)
 	}
 }
+func TestServerCommandIsAsShortAsAHandTypedOne(t *testing.T) {
+	w := Workspace{Path: t.TempDir(), Base: "master", Python: "/env/bin/python", Database: "demo", HTTP: 8069, Gevent: 8072, Demo: true,
+		Modules: "pos_urban_piper", Repos: []Repo{{Name: "community"}, {Name: "enterprise"}}}
+	want := []string{"/env/bin/python", "odoo-bin", "--addons-path=addons,../enterprise", "-d", "demo", "--data-dir=../data", "--with-demo", "--dev=all", "--limit-time-real=123456"}
+	args, err := odooCommandFor(w, Settings{}, "server", "", true)
+	if err != nil || !slices.Equal(args, want) {
+		t.Fatalf("got %v %v", args, err)
+	}
+	// A database without Odoo installs the workspace modules on its first start.
+	args, _ = odooCommandFor(w, Settings{}, "server", "", false)
+	if !slices.Equal(args, append(want, "-i", "pos_urban_piper")) {
+		t.Fatalf("first start: %v", args)
+	}
+	if got := commandLine("/usr/bin/fish", append([]string{"./odoo-bin"}, args[2:]...)); got != "./odoo-bin --addons-path=addons,../enterprise -d demo --data-dir=../data --with-demo --dev=all --limit-time-real=123456 -i pos_urban_piper" {
+		t.Fatalf("typed line %q", got)
+	}
+}
+
+func TestServerRunsWithDevAll(t *testing.T) {
+	w := Workspace{Path: "/work/x", Base: "19.0", Python: "/env/bin/python", Database: "wm_x", HTTP: 8069, Gevent: 8072}
+	args, err := odooCommand(w, Settings{}, "server", "")
+	if err != nil || !slices.Contains(args, "--dev=all") {
+		t.Fatalf("missing --dev=all: %v %v", args, err)
+	}
+	if args, _ = odooCommand(w, Settings{}, "test", "/point_of_sale"); slices.Contains(args, "--dev=all") {
+		t.Fatal("--dev=all added to a test run")
+	}
+	w.Args = []string{"--dev=xml"}
+	if args, _ = odooCommand(w, Settings{}, "server", ""); slices.Contains(args, "--dev=all") || !slices.Contains(args, "--dev=xml") {
+		t.Fatalf("custom --dev not respected: %v", args)
+	}
+}
+
+func TestDemoFlagFollowsOdooDefaults(t *testing.T) {
+	for _, c := range []struct {
+		base string
+		demo bool
+		want string
+	}{
+		{"17.0", true, ""}, {"17.0", false, "--without-demo=all"},
+		{"18.0", true, ""}, {"18.0", false, "--without-demo=all"},
+		{"saas-18.2", true, ""}, {"saas-18.2", false, "--without-demo=True"},
+		{"saas-18.3", true, "--with-demo"}, {"saas-18.3", false, ""},
+		{"19.0", true, "--with-demo"}, {"19.0", false, ""},
+		{"master", true, "--with-demo"}, {"master", false, ""},
+	} {
+		if got := demoFlag(c.base, c.demo); got != c.want {
+			t.Errorf("demoFlag(%q, %v) = %q, want %q", c.base, c.demo, got, c.want)
+		}
+	}
+}
+
+func waitForLog(t *testing.T, path, want string) string {
+	t.Helper()
+	deadline := time.Now().Add(8 * time.Second)
+	for {
+		data, _ := os.ReadFile(path)
+		if strings.Contains(string(data), want) {
+			return string(data)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%q never appeared in %q", want, data)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func TestServerRunsInAShellInCommunity(t *testing.T) {
+	shells := []string{"/bin/sh"}
+	if fish, err := exec.LookPath("fish"); err == nil {
+		shells = append(shells, fish)
+	}
+	for _, shell := range shells {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			m, s, _ := fixture(t)
+			s.Shell = shell
+			if err := m.SaveSettings(s); err != nil {
+				t.Fatal(err)
+			}
+			w := createFixture(t, m, "interactive")
+			script := "#!/bin/sh\n[ -t 0 ] && echo IS_TTY; echo \"VENV=$VIRTUAL_ENV\"; echo \"PWD=$(pwd)\"; read answer; echo \"GOT:$answer\"; while true; do sleep 1; done\n"
+			if err := os.WriteFile(filepath.Join(w.Path, "community", "odoo-bin"), []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.Start(w.ID, "server", ""); err != nil {
+				t.Fatal(err)
+			}
+			defer m.Shutdown()
+			if !m.ServerStatus(w.ID, "server").Running {
+				t.Fatal("server not reported as running")
+			}
+			logPath := filepath.Join(w.Path, "logs", "server.log")
+			waitForLog(t, logPath, "VENV=/")
+			if err := m.TerminalInput(serverKey(w.ID), "continue\r"); err != nil {
+				t.Fatal(err)
+			}
+			data := waitForLog(t, logPath, "GOT:continue")
+			if !strings.Contains(data, "IS_TTY") || !strings.Contains(data, "PWD="+filepath.Join(w.Path, "community")) {
+				t.Fatalf("server is not running in a terminal in Community: %q", data)
+			}
+			if err := m.Stop(w.ID, "server"); err != nil || m.ServerStatus(w.ID, "server").Running {
+				t.Fatalf("stop: %v", err)
+			}
+			// The shell stays open after Odoo stops, so other commands can be typed.
+			if err := m.TerminalInput(serverKey(w.ID), "echo STILL_HERE\r"); err != nil {
+				t.Fatalf("shell closed with the server: %v", err)
+			}
+			waitForLog(t, logPath, "STILL_HERE\r\n")
+			if err := m.Start(w.ID, "server", ""); err != nil || !m.ServerStatus(w.ID, "server").Running {
+				t.Fatalf("restart in the same shell: %v", err)
+			}
+		})
+	}
+}
+
+func TestRemoveStopsEverythingAndDeletesTheFolder(t *testing.T) {
+	m, s, _ := fixture(t)
+	w := createFixture(t, m, "task/remove")
+	if err := os.WriteFile(filepath.Join(w.Path, "community", "odoo-bin"), []byte("#!/bin/sh\nwhile true; do sleep 1; done\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Start(w.ID, "server", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Terminal(w.ID, "workspace", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	// The odoo-bin written above is an uncommitted change: it needs force.
+	if err := m.Delete(w.ID, false); err == nil || !strings.Contains(err.Error(), "community has uncommitted changes") {
+		t.Fatalf("expected unsaved work, got %v", err)
+	}
+	if !m.ServerStatus(w.ID, "server").Running {
+		t.Fatal("a refused removal stopped the server")
+	}
+	if err := m.Delete(w.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if m.active(w.ID) {
+		t.Fatal("processes still running")
+	}
+	if _, err := os.Stat(w.Path); !os.IsNotExist(err) {
+		t.Fatalf("folder kept: %v", err)
+	}
+	if got := runGit(t, s.Community, "branch", "--list", "task/remove"); got != "task/remove" {
+		t.Fatalf("branch removed: %q", got)
+	}
+	if strings.Contains(runGit(t, s.Community, "worktree", "list"), w.Path) {
+		t.Fatal("worktree still registered")
+	}
+}
+
+func TestResizeReachesProgramsInTheirOwnSession(t *testing.T) {
+	m, s, _ := fixture(t)
+	s.Shell = "/bin/sh"
+	if err := m.SaveSettings(s); err != nil {
+		t.Fatal(err)
+	}
+	w := createFixture(t, m, "resize")
+	info, err := m.Terminal(w.ID, "workspace", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.TerminalClose(info.Key)
+	out := filepath.Join(t.TempDir(), "size")
+	// Like bwrap --new-session: a child (not a group leader, so setsid does not fork away) starts
+	// a new session and reports the terminal size it sees on SIGWINCH.
+	script := "sh -c 'setsid sh -c \"trap \\\"stty size > " + out + "\\\" WINCH; while :; do sleep 0.1; done\"; wait' < /dev/tty &\r"
+	if err = m.TerminalInput(info.Key, script); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(700 * time.Millisecond)
+	if err = m.TerminalResize(info.Key, 50, 180); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		data, _ := os.ReadFile(out)
+		if strings.TrimSpace(string(data)) == "50 180" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("detached program did not see the new size: %q", data)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func TestClaudeGetsTheFolderOfTheOdooClones(t *testing.T) {
+	m, s, _ := fixture(t)
+	record := filepath.Join(t.TempDir(), "args")
+	wrapper := filepath.Join(t.TempDir(), "claude-wrapper")
+	if err := os.WriteFile(wrapper, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > "+record+"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	s.Claude = wrapper
+	if err := m.SaveSettings(s); err != nil {
+		t.Fatal(err)
+	}
+	w := createFixture(t, m, "claude-git")
+	if _, err := m.Terminal(w.ID, "claude", "", "hello"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	var data []byte
+	for len(data) == 0 && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+		data, _ = os.ReadFile(record)
+	}
+	got := string(data)
+	if !strings.HasPrefix(got, "--add-dir\n"+filepath.Dir(s.Community)+"\n") {
+		t.Fatalf("missing --add-dir %s in %q", filepath.Dir(s.Community), got)
+	}
+}
+
+func TestCommandLineQuoting(t *testing.T) {
+	args := []string{"/env/bin/python", "--db-filter=^wm_x$", "it's"}
+	if got := commandLine("/bin/bash", args); got != `/env/bin/python '--db-filter=^wm_x$' 'it'\''s'` {
+		t.Fatal(got)
+	}
+	if got := commandLine("/usr/bin/fish", args); got != `/env/bin/python '--db-filter=^wm_x$' 'it\'s'` {
+		t.Fatal(got)
+	}
+}
+
 func TestDisposablePostgres(t *testing.T) {
 	initdb := os.Getenv("OWM_TEST_INITDB")
 	if initdb == "" {
@@ -248,6 +479,20 @@ func TestDisposablePostgres(t *testing.T) {
 	if _, err = m.Database(b.ID, "info", "", ""); err != nil {
 		t.Fatal(err)
 	}
+	// Removing a workspace drops the database it created, even with a session still connected.
+	if err = m.save("workspace", b.ID, b); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = m.Terminal(b.ID, "postgres", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err = m.Delete(b.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	out, err = pg(ctx, s, "psql", "--dbname=postgres", "-Atc", "SELECT count(*) FROM pg_database WHERE datname = '"+b.Database+"'")
+	if err != nil || strings.TrimSpace(out) != "0" {
+		t.Fatalf("database kept after removal: %s %v", out, err)
+	}
 }
 
 func TestPTYLifecycle(t *testing.T) {
@@ -296,57 +541,194 @@ func TestPTYLifecycle(t *testing.T) {
 	}
 }
 
-func TestAutomaticCheckoutAcrossRepositories(t *testing.T) {
-	m, s, _ := fixture(t)
+func withUpgrade(t *testing.T, m *Manager, s Settings, util bool) Settings {
+	t.Helper()
 	s.Upgrade = filepath.Join(t.TempDir(), "upgrade")
 	seedRepo(t, s.Upgrade)
+	s.UpgradeUtil = filepath.Join(t.TempDir(), "upgrade-util")
+	if util {
+		if err := os.MkdirAll(filepath.Join(s.UpgradeUtil, "src"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := m.SaveSettings(s); err != nil {
 		t.Fatal(err)
 	}
+	return s
+}
 
-	const branch = "19.0-food-delivery-6122997-meji"
-	runGit(t, s.Community, "branch", branch)
-	development := filepath.Join(t.TempDir(), "enterprise-dev")
-	seedRepo(t, development)
-	runGit(t, development, "switch", "-c", branch)
-	runGit(t, development, "commit", "--allow-empty", "-m", "development work")
-	wantRemoteCommit := runGit(t, development, "rev-parse", "HEAD")
-	runGit(t, s.Enterprise, "remote", "add", "ent-dev", development)
-	wantBaseCommit := runGit(t, s.Upgrade, "rev-parse", "19.0")
+func TestBranchCheckedOutInMainCloneAndChosenNewBranch(t *testing.T) {
+	m, s, _ := fixture(t)
+	s = withUpgrade(t, m, s, true)
+	const branch = "master-pos-food-delivery-meji"
+	runGit(t, s.Community, "switch", "-c", branch)
+	runGit(t, s.Community, "commit", "--allow-empty", "-m", "task work")
+	wantTask := runGit(t, s.Community, "rev-parse", "HEAD")
+	wantBase := runGit(t, s.Enterprise, "rev-parse", "19.0")
 
-	w, err := m.Create(Workspace{Name: "Food delivery", Task: "6122997", Base: "19.0", DBMode: "skip"})
+	infos, err := m.Branches(branch)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if w.Branch != branch || len(w.Repos) != 3 {
-		t.Fatalf("branch %q, repositories %+v", w.Branch, w.Repos)
+	byName := map[string]BranchInfo{}
+	for _, info := range infos {
+		byName[info.Name] = info
 	}
-	for _, repo := range w.Repos {
-		if got := runGit(t, repo.Path, "branch", "--show-current"); got != branch {
-			t.Fatalf("%s checked out %q", repo.Name, got)
-		}
+	if !byName["community"].Exists || byName["community"].CheckedOut != s.Community || byName["enterprise"].Exists || byName["upgrade"].Exists {
+		t.Fatalf("unexpected branch report %+v", infos)
+	}
+
+	w, err := m.Create(Workspace{Name: "Food delivery", Base: "19.0", Branch: branch, DBMode: "skip", Repos: []Repo{
+		{Name: "community", Mode: "local"}, {Name: "enterprise", Mode: "detached"}, {Name: "upgrade", Mode: "new"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	community, _ := repoFor(w, "community")
+	if got := runGit(t, community.Path, "branch", "--show-current"); got != branch {
+		t.Fatalf("community checked out %q", got)
+	}
+	if got := runGit(t, community.Path, "rev-parse", "HEAD"); got != wantTask {
+		t.Fatalf("community is not on the existing branch: %s", got)
+	}
+	if got := runGit(t, s.Community, "branch", "--show-current"); got != branch {
+		t.Fatalf("the main clone was switched to %q", got)
 	}
 	enterprise, _ := repoFor(w, "enterprise")
-	if got := runGit(t, enterprise.Path, "rev-parse", "HEAD"); got != wantRemoteCommit {
-		t.Fatalf("Enterprise did not use the remote task branch: %s", got)
+	if got := runGit(t, enterprise.Path, "branch", "--show-current"); got != "" {
+		t.Fatalf("enterprise should follow the base, got branch %q", got)
 	}
-	if got := runGit(t, enterprise.Path, "rev-parse", "--abbrev-ref", "@{upstream}"); got != "ent-dev/"+branch {
-		t.Fatalf("unexpected upstream %q", got)
+	if got := runGit(t, enterprise.Path, "rev-parse", "HEAD"); got != wantBase {
+		t.Fatalf("enterprise is not on the base: %s", got)
 	}
 	upgrade, _ := repoFor(w, "upgrade")
-	if got := runGit(t, upgrade.Path, "rev-parse", "HEAD"); got != wantBaseCommit {
-		t.Fatalf("Upgrade did not branch from the selected base: %s", got)
+	if got := runGit(t, upgrade.Path, "branch", "--show-current"); got != branch {
+		t.Fatalf("upgrade did not get the new branch: %q", got)
+	}
+	args, err := odooCommand(w, s, "server", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "--upgrade-path=" + filepath.Join(s.UpgradeUtil, "src") + ",../upgrade/migrations"
+	if !slices.Contains(args, want) {
+		t.Fatalf("missing %s in %v", want, args)
 	}
 }
 
-func TestAutomaticCheckoutDoesNotCreateBranchWhenRemoteIsUnavailable(t *testing.T) {
-	_, s, _ := fixture(t)
-	runGit(t, s.Community, "remote", "add", "odoo-dev", filepath.Join(t.TempDir(), "offline"))
-	r := Repo{Name: "community", Source: s.Community, Path: filepath.Join(t.TempDir(), "workspace"), Branch: "requested-task", Base: "19.0", Remote: "odoo", Mode: "auto"}
-	if err := addRepo(context.Background(), r, ""); err == nil || !strings.Contains(err.Error(), "odoo-dev") {
-		t.Fatalf("expected remote lookup error, got %v", err)
+func TestWithoutBranchCommunityAndEnterpriseFollowBase(t *testing.T) {
+	m, s, _ := fixture(t)
+	withUpgrade(t, m, s, true)
+	// The fixtures have 19.0 checked out in the main clones, like master in a real setup.
+	w, err := m.Create(Workspace{Name: "Quick look", Base: "19.0", DBMode: "skip"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := runGit(t, s.Community, "branch", "--list", r.Branch); got != "" {
-		t.Fatalf("created a branch despite an inconclusive remote lookup: %s", got)
+	if w.Branch != "" || len(w.Repos) != 2 {
+		t.Fatalf("branch %q, repositories %+v", w.Branch, w.Repos)
+	}
+	for _, r := range w.Repos {
+		if r.Name == "upgrade" || runGit(t, r.Path, "branch", "--show-current") != "19.0" {
+			t.Fatalf("%s is not on the base branch", r.Name)
+		}
+	}
+	if !strings.HasPrefix(filepath.Base(w.Path), "19_0_quick_look-") {
+		t.Fatalf("unexpected folder %s", w.Path)
+	}
+	if _, err = m.Create(Workspace{Name: "Bad", Base: "19.0", DBMode: "skip", Repos: []Repo{{Name: "community", Mode: "new"}}}); err == nil {
+		t.Fatal("created a branch without a name")
+	}
+}
+
+func TestBaseBranchIsCreatedFromTheRemoteWhenMissingLocally(t *testing.T) {
+	m, s, _ := fixture(t)
+	runGit(t, s.Community, "update-ref", "refs/remotes/odoo/saas-19.1", "HEAD")
+	w, err := m.Create(Workspace{Name: "Saas", Base: "saas-19.1", DBMode: "skip", Repos: []Repo{{Name: "community", Mode: "base"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := runGit(t, w.Repos[0].Path, "branch", "--show-current"); got != "saas-19.1" {
+		t.Fatalf("checked out %q", got)
+	}
+	if got := runGit(t, w.Repos[0].Path, "rev-parse", "--abbrev-ref", "@{upstream}"); got != "odoo/saas-19.1" {
+		t.Fatalf("upstream %q", got)
+	}
+}
+
+func TestUpgradeRequiresUpgradeUtil(t *testing.T) {
+	m, s, _ := fixture(t)
+	withUpgrade(t, m, s, false)
+	_, err := m.Create(Workspace{Name: "Upgrade", Base: "19.0", DBMode: "skip", Repos: []Repo{{Name: "community", Mode: "detached"}, {Name: "upgrade", Mode: "detached"}}})
+	if err == nil || !strings.Contains(err.Error(), "upgrade-util") {
+		t.Fatalf("expected an upgrade-util error, got %v", err)
+	}
+	if _, err = m.UpgradeUtil(); err == nil {
+		t.Fatal("missing upgrade-util reported as present")
+	}
+}
+
+func TestDiffStatsAddUpBranchAndUncommittedChanges(t *testing.T) {
+	m, _, _ := fixture(t)
+	w := createFixture(t, m, "task/diff")
+	community := w.Repos[0].Path
+	if err := os.WriteFile(filepath.Join(community, "feature.py"), []byte("a\nb\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, community, "add", "feature.py")
+	runGit(t, community, "commit", "-m", "feature")
+	if err := os.WriteFile(filepath.Join(community, "tracked"), []byte("changed\nmore\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(w.Repos[1].Path, "notes.txt"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sum, err := m.DiffStats(w.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Files != 2 || sum.Added != 4 || sum.Removed != 1 || sum.Commits != 1 || sum.Untracked != 1 {
+		t.Fatalf("unexpected summary %+v", sum)
+	}
+}
+
+func TestRunbotBranchUsesTheBundleOfTheBranch(t *testing.T) {
+	m, _, _ := fixture(t)
+	w := createFixture(t, m, "master-food-meji")
+	head := runGit(t, w.Repos[0].Path, "rev-parse", "HEAD")
+	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/runbot/api/bundle/master-food-meji":
+			if r.URL.Query().Get("project_id") != "1" {
+				t.Errorf("missing project filter: %s", r.URL)
+			}
+			fmt.Fprint(rw, `[{"name":"master-food-meji","last_batch":{"id":77},"batches":[{"id":77},{"id":76}]}]`)
+		case "/runbot/api/batch/77,76":
+			if r.URL.Query().Get("logs") != "none" {
+				t.Errorf("history should not load logs: %s", r.URL)
+			}
+			fmt.Fprint(rw, `[{"id":76,"state":"done"},{"id":77,"state":"done"}]`)
+		case "/runbot/api/batch/77":
+			fmt.Fprintf(rw, `[{"id":77,"state":"done","commits":[{"repo":"odoo","sha":%q},{"repo":"enterprise","sha":"0000"}]}]`, head)
+		default:
+			http.NotFound(rw, r)
+		}
+	}))
+	defer server.Close()
+	previous := runbotAPI
+	runbotAPI = server.URL + "/runbot/api/"
+	defer func() { runbotAPI = previous }()
+	r, err := m.RunbotBranch(w.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Kind != "batch" || r.ID != "77" || r.CommitVerification != "Runbot tested other commits than your enterprise worktree" {
+		t.Fatalf("unexpected report %+v", r)
+	}
+	batches, err := m.RunbotBatches(w.ID)
+	if err != nil || len(batches) != 2 || batches[0]["id"] != float64(77) {
+		t.Fatalf("history newest first: %v %v", batches, err)
+	}
+	runbotAPI = server.URL + "/missing/"
+	if _, err = m.RunbotBranch(w.ID); err == nil {
+		t.Fatal("missing bundle accepted")
 	}
 }

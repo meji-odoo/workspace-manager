@@ -7,7 +7,7 @@ WAILS ?= $(shell $(GO) env GOPATH)/bin/wails
 DESKTOP_TAGS := desktop,production,webkit2_41
 PACKAGE := build/$(APP)_$(VERSION)_$(shell dpkg --print-architecture).deb
 
-.PHONY: setup dev build test lint package clean install uninstall
+.PHONY: setup dev build test lint package clean install uninstall desktop
 setup:
 	$(GO) mod download
 	$(GO) install github.com/wailsapp/wails/v2/cmd/wails@v2.10.2
@@ -45,3 +45,14 @@ install: package
 
 uninstall:
 	sudo apt remove $(APP)
+
+# Registers the launcher and icon for the current user, so GNOME shows the app's icon in the dock
+# and Alt+Tab when it runs from build/bin (make dev or make build) instead of the installed package.
+DESKTOP_DIR := $(HOME)/.local/share/applications
+ICON_DIR := $(HOME)/.local/share/icons/hicolor
+desktop:
+	install -Dm0644 packaging/$(APP).png "$(ICON_DIR)/256x256/apps/$(APP).png"
+	install -Dm0644 packaging/$(APP).svg "$(ICON_DIR)/scalable/apps/$(APP).svg"
+	sed "s|^Exec=.*|Exec=$(CURDIR)/build/bin/$(APP)|" packaging/$(APP).desktop > "$(DESKTOP_DIR)/$(APP).desktop"
+	-gtk-update-icon-cache -q -t "$(ICON_DIR)"
+	-update-desktop-database -q "$(DESKTOP_DIR)"

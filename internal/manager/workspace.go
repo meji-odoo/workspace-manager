@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -32,20 +31,6 @@ func newID() string {
 func slug(s string) string {
 	return strings.Trim(unsafeName.ReplaceAllString(strings.ToLower(s), "_"), "_")
 }
-func taskBranch(base, name, task string) string {
-	topic := strings.ReplaceAll(slug(name), "_", "-")
-	if topic == "" {
-		topic = "task"
-	}
-	if len(topic) > 80 {
-		topic = strings.TrimRight(topic[:80], "-")
-	}
-	if id := strings.ReplaceAll(slug(task), "_", "-"); id != "" {
-		topic += "-" + id
-	}
-	return base + "-" + topic + "-meji"
-}
-
 func databaseName(name, id string) string {
 	name = slug(name)
 	if name == "" {
@@ -136,65 +121,132 @@ func revision(ctx context.Context, r Repo, base string) (string, error) {
 	}
 	return "", fmt.Errorf("revision %q is missing in %s. Fetch the repository and try again", base, r.Name)
 }
-func branchExists(ctx context.Context, source, remoteName, branch string) (bool, error) {
-	_, err := git(ctx, source, "ls-remote", "--exit-code", "--heads", "--", remoteName, "refs/heads/"+branch)
-	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.ExitCode() == 2 {
-		return false, nil
-	}
-	return err == nil, err
+
+// BranchInfo tells the new-workspace form whether a branch exists in a configured clone,
+// and where it is already checked out.
+type BranchInfo struct {
+	Name, CheckedOut string
+	Exists           bool
 }
 
-func automaticCheckout(ctx context.Context, r Repo) (Repo, error) {
-	if _, err := git(ctx, r.Source, "show-ref", "--verify", "--quiet", "refs/heads/"+r.Branch); err == nil {
-		r.Mode = "local"
-		return r, nil
-	} else {
-		var exit *exec.ExitError
-		if !errors.As(err, &exit) || exit.ExitCode() != 1 {
-			return r, err
+func localBranch(ctx context.Context, source, branch string) (bool, error) {
+	_, err := git(ctx, source, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
+	if err == nil {
+		return true, nil
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return false, nil
+	}
+	return false, err
+}
+
+// checkedOutAt returns the worktree that has branch checked out, or "".
+func checkedOutAt(ctx context.Context, source, branch string) (string, error) {
+	out, err := git(ctx, source, "worktree", "list", "--porcelain")
+	if err != nil {
+		return "", err
+	}
+	path := ""
+	for _, line := range strings.Split(out, "\n") {
+		if p, ok := strings.CutPrefix(line, "worktree "); ok {
+			path = p
+		} else if line == "branch refs/heads/"+branch {
+			return path, nil
 		}
 	}
-	out, err := git(ctx, r.Source, "remote")
+	return "", nil
+}
+
+func (m *Manager) Branches(branch string) ([]BranchInfo, error) {
+	branch = strings.TrimSpace(branch)
+	if branch == "" || strings.HasPrefix(branch, "-") {
+		return nil, errors.New("invalid branch")
+	}
+	s, err := m.settings()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err = git(ctx, s.Community, "check-ref-format", "refs/heads/"+branch); err != nil {
+		return nil, fmt.Errorf("invalid branch name %q", branch)
+	}
+	var result []BranchInfo
+	for _, r := range []struct{ name, source string }{{"community", s.Community}, {"enterprise", s.Enterprise}, {"upgrade", s.Upgrade}} {
+		if r.source == "" {
+			continue
+		}
+		info := BranchInfo{Name: r.name}
+		if info.Exists, err = localBranch(ctx, r.source, branch); err != nil {
+			return nil, fmt.Errorf("%s: %w", r.name, err)
+		}
+		if info.Exists {
+			if info.CheckedOut, err = checkedOutAt(ctx, r.source, branch); err != nil {
+				return nil, fmt.Errorf("%s: %w", r.name, err)
+			}
+		}
+		result = append(result, info)
+	}
+	return result, nil
+}
+
+func upgradeUtil(s Settings) string {
+	if s.UpgradeUtil != "" {
+		return s.UpgradeUtil
+	}
+	if s.Upgrade == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(s.Upgrade), "upgrade-util")
+}
+
+// UpgradeUtil checks that the upgrade-util clone needed to run upgrade scripts exists.
+func (m *Manager) UpgradeUtil() (string, error) {
+	s, err := m.settings()
+	if err != nil {
+		return "", err
+	}
+	return checkUpgradeUtil(s)
+}
+func checkUpgradeUtil(s Settings) (string, error) {
+	path := upgradeUtil(s)
+	if path == "" {
+		return "", errors.New("set the upgrade-util folder in Settings to use the Upgrade repository")
+	}
+	if info, err := os.Stat(filepath.Join(path, "src")); err != nil || !info.IsDir() {
+		return "", fmt.Errorf("upgrade-util was not found at %s. Clone https://github.com/odoo/upgrade-util there or set its folder in Settings", path)
+	}
+	return path, nil
+}
+
+// automaticCheckout uses the branch when the clone already has it, and creates it from the base otherwise.
+func automaticCheckout(ctx context.Context, r Repo) (Repo, error) {
+	exists, err := localBranch(ctx, r.Source, r.Branch)
 	if err != nil {
 		return r, err
 	}
-	names := strings.Fields(out)
-	priority := []string{"odoo-dev", "ent-dev", r.Remote}
-	for _, name := range names {
-		if !slices.Contains(priority, name) {
-			priority = append(priority, name)
-		}
-	}
-	var lookupErr error
-	for _, name := range priority {
-		if name == "" || !slices.Contains(names, name) {
-			continue
-		}
-		found, err := branchExists(ctx, r.Source, name, r.Branch)
-		if err != nil {
-			lookupErr = errors.Join(lookupErr, fmt.Errorf("check %s: %w", name, err))
-			continue
-		}
-		if found {
-			r.Mode, r.Remote, r.Base = "remote", name, r.Branch
-			return r, nil
-		}
-	}
-	if lookupErr != nil {
-		return r, lookupErr
-	}
-	r.Mode = "new"
-	if _, err := revision(ctx, r, r.Base); err != nil && r.Remote != "" {
-		if _, err := git(ctx, r.Source, "check-ref-format", "refs/heads/"+r.Base); err != nil {
-			return r, fmt.Errorf("invalid base branch %q: %w", r.Base, err)
-		}
-		ref := "refs/remotes/" + r.Remote + "/" + r.Base
-		if _, err := git(ctx, r.Source, "fetch", "--", r.Remote, "refs/heads/"+r.Base+":"+ref); err != nil {
-			return r, fmt.Errorf("fetch base branch %s: %w", r.Base, err)
-		}
+	if exists {
+		r.Mode = "local"
+	} else {
+		r.Mode = "new"
 	}
 	return r, nil
+}
+
+// ensureBase fetches the base branch when neither the remote nor a local branch has it yet.
+func ensureBase(ctx context.Context, r Repo) error {
+	if _, err := revision(ctx, r, r.Base); err == nil || r.Remote == "" {
+		return nil
+	}
+	if _, err := git(ctx, r.Source, "check-ref-format", "refs/heads/"+r.Base); err != nil {
+		return fmt.Errorf("invalid base branch %q: %w", r.Base, err)
+	}
+	ref := "refs/remotes/" + r.Remote + "/" + r.Base
+	if _, err := git(ctx, r.Source, "fetch", "--", r.Remote, "refs/heads/"+r.Base+":"+ref); err != nil {
+		return fmt.Errorf("fetch base branch %s: %w", r.Base, err)
+	}
+	return nil
 }
 
 func addRepo(ctx context.Context, r Repo, pr string) error {
@@ -218,6 +270,14 @@ func addRepo(ctx context.Context, r Repo, pr string) error {
 	case "local":
 		if _, err := git(ctx, r.Source, "show-ref", "--verify", "refs/heads/"+r.Branch); err != nil {
 			return err
+		}
+		elsewhere, err := checkedOutAt(ctx, r.Source, r.Branch)
+		if err != nil {
+			return err
+		}
+		if elsewhere != "" {
+			// The same branch may already be checked out in the main clone: Git allows a second checkout only with --force.
+			args = append(args, "--force")
 		}
 		args = append(args, r.Path, r.Branch)
 	case "remote":
@@ -250,7 +310,43 @@ func addRepo(ctx context.Context, r Repo, pr string) error {
 			return err
 		}
 		args = append(args, "-b", r.Branch, r.Path, ref)
+	case "base":
+		// The base version as a branch (for example master), like a normal checkout, instead of a detached commit.
+		if err := ensureBase(ctx, r); err != nil {
+			return err
+		}
+		exists, err := localBranch(ctx, r.Source, r.Base)
+		if err != nil {
+			return err
+		}
+		remoteRef := "refs/remotes/" + r.Remote + "/" + r.Base
+		_, remoteErr := git(ctx, r.Source, "rev-parse", "--verify", "--quiet", remoteRef)
+		switch {
+		case exists:
+			elsewhere, err := checkedOutAt(ctx, r.Source, r.Base)
+			if err != nil {
+				return err
+			}
+			if elsewhere != "" {
+				// The base branch is often checked out in the main clone or another workspace; share it.
+				args = append(args, "--force")
+			}
+			args = append(args, r.Path, r.Base)
+		case r.Remote != "" && remoteErr == nil:
+			// No local branch yet: create it from the remote, tracking it.
+			args = append(args, "--track", "-b", r.Base, r.Path, remoteRef)
+		default:
+			// A commit or tag rather than a branch: nothing to switch to.
+			rev, err := revision(ctx, r, r.Base)
+			if err != nil {
+				return err
+			}
+			args = append(args, "--detach", r.Path, rev)
+		}
 	case "detached", "new", "":
+		if err := ensureBase(ctx, r); err != nil {
+			return err
+		}
 		rev, err := revision(ctx, r, r.Base)
 		if err != nil {
 			return err
@@ -281,9 +377,6 @@ func (m *Manager) Create(w Workspace) (Workspace, error) {
 	w.Branch = strings.TrimSpace(w.Branch)
 	if w.Name == "" || w.Base == "" {
 		return w, errors.New("task name and base version are required")
-	}
-	if w.Branch == "" {
-		w.Branch = taskBranch(w.Base, w.Name, w.Task)
 	}
 	w.ID = newID()
 	w.Open = true
@@ -346,6 +439,9 @@ func (m *Manager) Create(w Workspace) (Workspace, error) {
 		}
 	} else {
 		name := slug(w.Branch)
+		if name == "" {
+			name = slug(w.Base + "_" + w.Name)
+		}
 		if len(name) > 80 {
 			name = name[:80]
 		}
@@ -382,6 +478,13 @@ func (m *Manager) Create(w Workspace) (Workspace, error) {
 				}
 			}
 			mode := "auto"
+			if w.Branch == "" {
+				// Without a branch, Community and Enterprise are on the base branch; Upgrade is opt-in.
+				if name == "upgrade" {
+					continue
+				}
+				mode = "base"
+			}
 			if name == target {
 				mode = "pr"
 				target = ""
@@ -406,6 +509,9 @@ func (m *Manager) Create(w Workspace) (Workspace, error) {
 		if r.Base == "" && r.Mode != "remote" {
 			r.Base = w.Base
 		}
+		if r.Mode == "base" {
+			r.Branch = r.Base
+		}
 		if r.Remote == "" {
 			r.Remote = s.Settings.Remote
 		}
@@ -425,6 +531,16 @@ func (m *Manager) Create(w Workspace) (Workspace, error) {
 	}
 	if !seen["community"] {
 		return w, errors.New("Community is required")
+	}
+	for _, r := range w.Repos {
+		if w.Branch == "" && !importing && (r.Mode == "local" || r.Mode == "new" || r.Mode == "auto") {
+			return w, fmt.Errorf("%s needs a branch name to check out or create a branch", r.Name)
+		}
+		if r.Name == "upgrade" {
+			if _, err = checkUpgradeUtil(s.Settings); err != nil {
+				return w, err
+			}
+		}
 	}
 	if !importing {
 		if err = os.MkdirAll(s.Settings.Root, 0700); err != nil {
@@ -501,7 +617,12 @@ func (m *Manager) provision(ctx context.Context, s Settings, w Workspace, allowE
 				if err != nil {
 					return fail(err)
 				}
-				if r.Mode == "detached" && branch != "" || r.Mode != "detached" && r.Branch != branch {
+				switch {
+				case r.Mode == "base":
+					if branch != r.Base && branch != "" {
+						return fail(fmt.Errorf("%s branch changed during provisioning", r.Name))
+					}
+				case r.Mode == "detached" && branch != "" || r.Mode != "detached" && r.Branch != branch:
 					return fail(fmt.Errorf("%s branch changed during provisioning", r.Name))
 				}
 				continue
@@ -554,48 +675,124 @@ func (m *Manager) writeMetadata(w Workspace) error {
 	defer f.Close()
 	return json.NewEncoder(f).Encode(w)
 }
-func (m *Manager) Delete(id string, removeTrees bool) error {
+
+// Delete removes a workspace: it stops its server, jobs and terminals, drops the database it created,
+// removes its linked worktrees and deletes its folder. Branches are kept. Uncommitted changes, or commits on a
+// detached HEAD that no branch holds, stop the removal unless force is set.
+func (m *Manager) Delete(id string, force bool) error {
 	m.mutation.Lock()
 	defer m.mutation.Unlock()
 	w, err := m.workspace(id)
 	if err != nil {
 		return err
 	}
-	if m.active(id) {
-		return errors.New("stop the server, test runner and terminals first")
+	s, err := m.settings()
+	if err != nil {
+		return err
 	}
-	if removeTrees {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		defer cancel()
-		for _, r := range w.Repos {
-			if _, err := os.Lstat(r.Path); errors.Is(err, os.ErrNotExist) {
-				continue
-			} else if err != nil {
-				return err
-			}
-			dirty, err := git(ctx, r.Path, "status", "--porcelain", "--untracked-files=all")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	var present []Repo
+	var unsaved []string
+	for _, r := range w.Repos {
+		if _, err := os.Lstat(r.Path); errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		present = append(present, r)
+		dirty, err := git(ctx, r.Path, "status", "--porcelain", "--untracked-files=normal")
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(dirty) != "" {
+			unsaved = append(unsaved, r.Name+" has uncommitted changes")
+			continue
+		}
+		if branch, _ := git(ctx, r.Path, "branch", "--show-current"); strings.TrimSpace(branch) == "" {
+			lost, err := git(ctx, r.Path, "log", "-1", "--format=%H", "HEAD", "--not", "--branches", "--remotes")
 			if err != nil {
 				return err
 			}
-			if dirty != "" {
-				return fmt.Errorf("%s contains uncommitted changes", r.Name)
-			}
-			ahead, err := git(ctx, r.Path, "log", "-1", "--format=%H", "HEAD", "--not", "--remotes")
-			if err != nil {
-				return err
-			}
-			if strings.TrimSpace(ahead) != "" {
-				return fmt.Errorf("%s has commits outside known remote tracking branches", r.Name)
+			if strings.TrimSpace(lost) != "" {
+				unsaved = append(unsaved, r.Name+" has commits on a detached HEAD that no branch holds")
 			}
 		}
-		for _, r := range w.Repos {
-			if _, err := os.Lstat(r.Path); errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			if _, err := git(ctx, r.Source, "worktree", "remove", "--", r.Path); err != nil {
-				return err
-			}
+	}
+	if len(unsaved) > 0 && !force {
+		return fmt.Errorf("unsaved work: %s", strings.Join(unsaved, "; "))
+	}
+	if err = m.stopAll(id); err != nil {
+		return err
+	}
+	// Only a database the manager created goes with the workspace; one attached with "Use existing" stays.
+	// It is dropped before any file is deleted, so a failure leaves the workspace intact.
+	if w.DBManaged && dbPattern.MatchString(w.Database) {
+		if _, err = pg(ctx, withDB(s, w), "dropdb", "--if-exists", "--force", "--", w.Database); err != nil {
+			return fmt.Errorf("drop database %s: %w", w.Database, err)
 		}
+	}
+	for _, r := range present {
+		args := []string{"worktree", "remove"}
+		if force {
+			args = append(args, "--force")
+		}
+		if _, err := git(ctx, r.Source, append(args, "--", r.Path)...); err != nil {
+			return err
+		}
+	}
+	if err = removeFolder(s, w); err != nil {
+		return err
+	}
+	for _, r := range w.Repos {
+		_, _ = git(ctx, r.Source, "worktree", "prune")
 	}
 	return m.remove("workspace", id)
+}
+
+// removeFolder deletes the workspace folder, only when it is one the manager made or imported:
+// inside the workspaces folder, or holding the manager's metadata file.
+func removeFolder(s Settings, w Workspace) error {
+	path := filepath.Clean(w.Path)
+	if !filepath.IsAbs(path) || path == "/" {
+		return fmt.Errorf("refusing to delete %q", w.Path)
+	}
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	root := filepath.Clean(s.Root)
+	inside := root != "/" && strings.HasPrefix(path, root+string(filepath.Separator))
+	if _, err := os.Stat(filepath.Join(path, "config", "workspace.json")); !inside && err != nil {
+		return fmt.Errorf("%s is not a workspace folder; its worktrees were removed but the folder was kept", path)
+	}
+	return os.RemoveAll(path)
+}
+
+// stopAll stops the server, the running job and every terminal of a workspace.
+func (m *Manager) stopAll(id string) error {
+	_ = m.stopServer(id)
+	m.mu.Lock()
+	var done []chan struct{}
+	for key, p := range m.processes {
+		if strings.HasPrefix(key, id+":") {
+			p.stop()
+			done = append(done, p.done)
+		}
+	}
+	for key, t := range m.terminals {
+		if strings.HasPrefix(key, id+":") {
+			t.stop()
+			done = append(done, t.done)
+		}
+	}
+	m.mu.Unlock()
+	deadline := time.After(6 * time.Second)
+	for _, c := range done {
+		select {
+		case <-c:
+		case <-deadline:
+			return errors.New("the workspace processes did not stop")
+		}
+	}
+	return nil
 }

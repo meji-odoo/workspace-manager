@@ -17,10 +17,10 @@ import (
 )
 
 type Settings struct {
-	Community, Enterprise, Upgrade, Root, Python, Shell, Claude, Editor, Browser string
-	Base, Remote, PushRemote, DBHost, DBPort, DBUser, Theme                      string
-	HTTPStart, GeventStart                                                       int
-	ClaudeArgs, OdooArgs                                                         []string
+	Community, Enterprise, Upgrade, UpgradeUtil, Root, Python, Shell, Claude, Editor, Browser string
+	Base, Remote, PushRemote, DBHost, DBPort, DBUser, Theme                                   string
+	HTTPStart, GeventStart, TextSize                                                          int
+	ClaudeArgs, OdooArgs                                                                      []string
 }
 
 type Repo struct {
@@ -65,11 +65,14 @@ func Defaults() Settings {
 		}
 		return p
 	}
-	shell := os.Getenv("SHELL")
+	shell, _ := exec.LookPath("fish")
+	if shell == "" {
+		shell = os.Getenv("SHELL")
+	}
 	if shell == "" {
 		shell = "/bin/bash"
 	}
-	return Settings{Community: filepath.Join(base, "community"), Enterprise: filepath.Join(base, "enterprise"), Upgrade: filepath.Join(base, "upgrade"), Root: filepath.Join(home, "odoo-git-worktrees"), Python: filepath.Join(base, "odoo-venv-3.12", "bin", "python"), Shell: shell, Claude: find("bwrap-claude.sh"), Editor: find("code"), Base: "19.0", HTTPStart: 8069, GeventStart: 8072, Theme: "dark"}
+	return Settings{Community: filepath.Join(base, "community"), Enterprise: filepath.Join(base, "enterprise"), Upgrade: filepath.Join(base, "upgrade"), UpgradeUtil: filepath.Join(base, "upgrade-util"), Root: filepath.Join(base, "odoo-git-worktrees"), Python: filepath.Join(base, "odoo-venv-3.12", "bin", "python"), Shell: shell, Claude: find("bwrap-claude.sh"), Editor: find("code"), Base: "19.0", HTTPStart: 8069, GeventStart: 8072, Theme: "dark", TextSize: 16}
 }
 func Open(dir string, emit func(string, any)) (*Manager, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -193,7 +196,7 @@ func (m *Manager) workspace(id string) (Workspace, error) {
 	return w, err
 }
 func (m *Manager) SaveSettings(s Settings) error {
-	for _, p := range []string{s.Root, s.Community, s.Enterprise, s.Upgrade, s.Python, s.Shell, s.Claude, s.Editor, s.Browser} {
+	for _, p := range []string{s.Root, s.Community, s.Enterprise, s.Upgrade, s.UpgradeUtil, s.Python, s.Shell, s.Claude, s.Editor, s.Browser} {
 		if p != "" && (!filepath.IsAbs(p) || strings.ContainsAny(p, "\x00\r\n")) {
 			return fmt.Errorf("expected an absolute path: %q", p)
 		}
@@ -268,6 +271,7 @@ func (m *Manager) event(name string, v any) {
 	}
 }
 func (m *Manager) Shutdown() {
+	m.stopServers()
 	m.mu.Lock()
 	for _, p := range m.processes {
 		p.stop()

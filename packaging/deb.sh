@@ -18,6 +18,7 @@ install -d -m 0755 "$stage/DEBIAN"
 install -Dm0755 "$binary" "$stage/usr/bin/odoo-workspace-manager"
 install -Dm0644 packaging/odoo-workspace-manager.desktop "$stage/usr/share/applications/odoo-workspace-manager.desktop"
 install -Dm0644 packaging/odoo-workspace-manager.svg "$stage/usr/share/icons/hicolor/scalable/apps/odoo-workspace-manager.svg"
+install -Dm0644 packaging/odoo-workspace-manager.png "$stage/usr/share/icons/hicolor/256x256/apps/odoo-workspace-manager.png"
 cat > "$stage/DEBIAN/control" <<CONTROL
 Package: odoo-workspace-manager
 Version: $version

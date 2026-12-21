@@ -202,6 +202,9 @@ func (m *Manager) OpenResource(id, kind string) error {
 
 var runbotID = regexp.MustCompile(`^[1-9][0-9]*$`)
 
+// runbotAPI is a variable so tests can point it at a local server.
+var runbotAPI = "https://runbot.odoo.com/runbot/api/"
+
 func runbotTarget(raw string) (string, string, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.Host != "runbot.odoo.com" || u.User != nil {
@@ -233,7 +236,7 @@ type RunbotReport struct {
 }
 
 func runbotFetch(ctx context.Context, client *http.Client, kind, id string) (map[string]any, error) {
-	endpoint := "https://runbot.odoo.com/runbot/api/" + kind + "/" + id + "?depth=3&logs=errors"
+	endpoint := runbotAPI + kind + "/" + id + "?depth=3&logs=errors"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err

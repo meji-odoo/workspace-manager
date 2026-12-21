@@ -1,5 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
-  <rect x="8" y="8" width="112" height="112" rx="24" fill="#1a202b"/>
-  <rect x="27" y="31" width="74" height="66" rx="9" fill="#233c53" stroke="#92d2fc" stroke-width="5"/>
-  <path d="M43 52l13 12-13 12m22 0h18" stroke="#eaf0fa" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="face" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFD66B"/>
+      <stop offset="1" stop-color="#F2B124"/>
+    </linearGradient>
+  </defs>
+  <!-- Hard drop shadow and key edge, as on the app's primary buttons. -->
+  <rect x="26" y="34" width="208" height="208" rx="44" fill="#16171D" opacity=".35"/>
+  <rect x="18" y="18" width="208" height="208" rx="44" fill="#8A5E0A"/>
+  <rect x="18" y="14" width="208" height="200" rx="44" fill="url(#face)"/>
+  <rect x="30" y="22" width="184" height="10" rx="5" fill="#FFFFFF" opacity=".35"/>
+  <!-- The Odoo "o" ring, and a terminal cursor for the workspaces' shells. -->
+  <circle cx="108" cy="112" r="46" fill="none" stroke="#2B1D00" stroke-width="24"/>
+  <rect x="160" y="160" width="40" height="18" rx="5" fill="#2B1D00"/>
 </svg>
