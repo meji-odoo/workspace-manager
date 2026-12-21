@@ -259,6 +259,9 @@ func addRepo(ctx context.Context, r Repo, pr string) error {
 			return err
 		}
 	}
+	if r.Clone {
+		return cloneRepo(ctx, r, pr)
+	}
 	if r.Mode == "auto" {
 		var err error
 		r, err = automaticCheckout(ctx, r)
@@ -523,6 +526,7 @@ func (m *Manager) Create(w Workspace) (Workspace, error) {
 			}
 		} else {
 			r.Remote, err = remote(ctx, r)
+			r.Clone = true
 		}
 		if err != nil {
 			return w, err
@@ -612,7 +616,12 @@ func (m *Manager) provision(ctx context.Context, s Settings, w Workspace, allowE
 	}
 	for _, r := range w.Repos {
 		if allowExisting {
-			if _, err := os.Lstat(r.Path); err == nil {
+			if _, err := os.Lstat(r.Path); err == nil && (r.Clone || isClone(r.Path)) {
+				if !isClone(r.Path) {
+					return fail(fmt.Errorf("%s exists but is not a workspace clone", r.Path))
+				}
+				continue
+			} else if err == nil {
 				branch, err := linkedBranch(ctx, r)
 				if err != nil {
 					return fail(err)
@@ -709,6 +718,15 @@ func (m *Manager) Delete(id string, force bool) error {
 			unsaved = append(unsaved, r.Name+" has uncommitted changes")
 			continue
 		}
+		if r.Clone || isClone(r.Path) {
+			lost, err := unpushedWork(ctx, r)
+			if err != nil {
+				return err
+			}
+			if lost != "" {
+				unsaved = append(unsaved, lost)
+			}
+		}
 		if branch, _ := git(ctx, r.Path, "branch", "--show-current"); strings.TrimSpace(branch) == "" {
 			lost, err := git(ctx, r.Path, "log", "-1", "--format=%H", "HEAD", "--not", "--branches", "--remotes")
 			if err != nil {
@@ -733,6 +751,9 @@ func (m *Manager) Delete(id string, force bool) error {
 		}
 	}
 	for _, r := range present {
+		if r.Clone || isClone(r.Path) {
+			continue // deleted with the folder (a converted worktree is recognised by its .git folder)
+		}
 		args := []string{"worktree", "remove"}
 		if force {
 			args = append(args, "--force")

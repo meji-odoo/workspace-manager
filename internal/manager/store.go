@@ -25,6 +25,8 @@ type Settings struct {
 
 type Repo struct {
 	Name, Source, Remote, Base, Branch, Mode, Path string
+	// Clone is true for a repository with its own .git (a shared clone), false for a linked worktree.
+	Clone bool
 }
 type DatabaseProfile struct{ Host, Port, User string }
 

@@ -39,7 +39,7 @@ it('uses an existing branch and asks where to create it in the other repositorie
     fireEvent.click(screen.getByRole('switch',{ name:/Include Upgrade/ }));
     await screen.findByText(/upgrade-util found/);
     fireEvent.click(screen.getByRole('button',{ name:'Create workspace' }));
-    await screen.findByText(/Also checked out in \/src\/community/);
+    await screen.findByText(/Copied into the workspace/);
     expect(create).not.toHaveBeenCalled();
     fireEvent.click(within(screen.getByRole('radiogroup',{ name:'Enterprise checkout' })).getByRole('radio',{ name:'Create master-food-meji' }));
     fireEvent.click(screen.getByRole('button',{ name:'Create workspace' }));

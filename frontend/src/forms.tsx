@@ -68,7 +68,7 @@ function BranchPlan({ branch, base, plan, change }: { branch: string; base: stri
       <strong>{repoLabel[p.name]}</strong>
       {p.info?.Exists
         ? <div className="stack tight"><span className="status running"><i/>Existing local branch</span>
-          {p.info.CheckedOut && <span className="hint">Also checked out in {p.info.CheckedOut}. Both folders will share it: a commit in one shows as changes in the other.</span>}</div>
+          <span className="hint">Copied into the workspace with its upstream; the workspace has its own Git, so nothing is shared.</span></div>
         : <Segmented label={repoLabel[p.name] + ' checkout'} value={p.choice} change={v => change(p.name, v)}
           options={[['new', 'Create ' + branch], ['base', 'Base ' + base], ...(p.name === 'upgrade' ? [['skip', 'Leave out'] as [Choice, string]] : [])]}/>}
     </div>)}</div>
@@ -135,7 +135,7 @@ export function CreateForm({ state, seed, onCreate, close }: { state: State; see
         <div className="formgrid">
           {text('Task name', 'Name', 'Fix POS order refund', true)}{text('Task ID', 'Task', '6122997')}
           {text('Base version', 'Base', '19.0', true)}
-          {text('Branch (optional)', 'Branch', 'Leave empty to use the base version', false, 'An existing local branch is used, even if it is checked out in your main folder. Otherwise you choose where to create it.')}
+          {text('Branch (optional)', 'Branch', 'Leave empty to use the base version', false, 'An existing local branch is copied into the workspace, even if it is checked out in your main folder. Otherwise you choose where to create it.')}
         </div>
         <div className="row align-end">{text('Pull request URL (optional)', 'PR', 'https://github.com/odoo/odoo/pull/…')}
           <button type="button" disabled={pending || !w.PR} onClick={() => void attempt(async () => {

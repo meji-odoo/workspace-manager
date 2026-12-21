@@ -340,7 +340,7 @@ function App() {
   ];
   return <div className="app">
     <aside className="sidebar">
-      <div className="brand"><Mark/><div><strong>Workspaces</strong><small>Odoo Workspace Manager · v0.1.0</small></div></div>
+      <div className="brand"><Mark/><div><strong>Workspaces</strong><small>Odoo Workspace Manager · v0.2.0</small></div></div>
       <div className="row searchRow">
         <label className="search"><Icon name="search"/><input aria-label="Search workspaces" placeholder="Find a workspace" value={search} onChange={e => setSearch(e.target.value)}/></label>
         <button className="primary square" disabled={!state} aria-label="New workspace" title="New workspace (Ctrl+Shift+N)" onClick={() => openCreate()}><Icon name="plus"/></button>

@@ -337,9 +337,6 @@ func TestRemoveStopsEverythingAndDeletesTheFolder(t *testing.T) {
 	if _, err := os.Stat(w.Path); !os.IsNotExist(err) {
 		t.Fatalf("folder kept: %v", err)
 	}
-	if got := runGit(t, s.Community, "branch", "--list", "task/remove"); got != "task/remove" {
-		t.Fatalf("branch removed: %q", got)
-	}
 	if strings.Contains(runGit(t, s.Community, "worktree", "list"), w.Path) {
 		t.Fatal("worktree still registered")
 	}
@@ -405,6 +402,62 @@ func TestClaudeGetsTheFolderOfTheOdooClones(t *testing.T) {
 	got := string(data)
 	if !strings.HasPrefix(got, "--add-dir\n"+filepath.Dir(s.Community)+"\n") {
 		t.Fatalf("missing --add-dir %s in %q", filepath.Dir(s.Community), got)
+	}
+}
+
+func TestWorkspacesHaveTheirOwnGitAndShareBranchNames(t *testing.T) {
+	m, s, _ := fixture(t)
+	runGit(t, s.Community, "remote", "set-url", "--push", "odoo", "git@example.invalid:me/odoo.git")
+	runGit(t, s.Community, "branch", "task-x")
+	runGit(t, s.Community, "config", "branch.task-x.remote", "odoo")
+	runGit(t, s.Community, "config", "branch.task-x.merge", "refs/heads/19.0")
+	// Two workspaces on the base branch 19.0, which the main clone also has checked out.
+	a, err := m.Create(Workspace{Name: "A", Base: "19.0", DBMode: "skip"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := m.Create(Workspace{Name: "B", Base: "19.0", DBMode: "skip"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range []Workspace{a, b} {
+		c := w.Repos[0]
+		if !c.Clone || !isClone(c.Path) {
+			t.Fatalf("%s is not a clone", c.Path)
+		}
+		if got := runGit(t, c.Path, "branch", "--show-current"); got != "19.0" {
+			t.Fatalf("checked out %q", got)
+		}
+		if got := runGit(t, c.Path, "branch", "--format=%(refname:short)"); got != "19.0" {
+			t.Fatalf("unexpected local branches %q", got)
+		}
+		if got := runGit(t, c.Path, "remote", "get-url", "--push", "odoo"); got != "git@example.invalid:me/odoo.git" {
+			t.Fatalf("push URL not copied: %q", got)
+		}
+	}
+	// A local branch of the main clone keeps its upstream.
+	w, err := m.Create(Workspace{Name: "X", Base: "19.0", Branch: "task-x", DBMode: "skip", Repos: []Repo{{Name: "community", Mode: "local"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := runGit(t, w.Repos[0].Path, "rev-parse", "--abbrev-ref", "task-x@{upstream}"); got != "odoo/19.0" {
+		t.Fatalf("upstream %q", got)
+	}
+	// The branch the main clone has checked out (19.0, no upstream there) does not track "local".
+	if out, err := git(context.Background(), a.Repos[0].Path, "rev-parse", "--abbrev-ref", "19.0@{upstream}"); err == nil && strings.TrimSpace(out) == "local/19.0" {
+		t.Fatal("base branch tracks the main clone")
+	}
+	// A commit made only in the workspace is unsaved work.
+	runGit(t, w.Repos[0].Path, "config", "user.email", "test@example.invalid")
+	runGit(t, w.Repos[0].Path, "config", "user.name", "Test")
+	runGit(t, w.Repos[0].Path, "commit", "--allow-empty", "-m", "only here")
+	if err = m.Delete(w.ID, false); err == nil || !strings.Contains(err.Error(), "not pushed") {
+		t.Fatalf("expected unpushed work, got %v", err)
+	}
+	// Once the main clone has it, removal goes through.
+	runGit(t, s.Community, "fetch", w.Repos[0].Path, "task-x:task-x")
+	if err = m.Delete(w.ID, false); err != nil {
+		t.Fatal(err)
 	}
 }
 

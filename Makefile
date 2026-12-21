@@ -1,7 +1,7 @@
 -include .dev.local.mk
 
 APP := odoo-workspace-manager
-VERSION ?= 0.1.0
+VERSION ?= 0.2.0
 GO ?= go
 WAILS ?= $(shell $(GO) env GOPATH)/bin/wails
 DESKTOP_TAGS := desktop,production,webkit2_41
