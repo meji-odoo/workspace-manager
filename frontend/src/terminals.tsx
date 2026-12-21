@@ -34,8 +34,8 @@ export function terminalEvents() {
  * history: earlier output (for the Odoo server, its log file) written before live output.
  * clearRef: receives a function that wipes the screen.
  */
-export function TerminalPanel({ item, visible, history, clearRef }: {
-  item: Term; visible: boolean; history?: () => Promise<string>; clearRef?: (clear: () => void) => void;
+export function TerminalPanel({ item, visible, history, clearRef, search: showSearch = true }: {
+  item: Term; visible: boolean; history?: () => Promise<string>; clearRef?: (clear: () => void) => void; search?: boolean;
 }) {
   const el = useRef<HTMLDivElement>(null);
   const fit = useRef<FitAddon | null>(null);
@@ -81,7 +81,9 @@ export function TerminalPanel({ item, visible, history, clearRef }: {
       }
       if (event.type !== 'keydown' || !event.ctrlKey || !event.shiftKey) return true;
       if (event.code === 'KeyC') { void navigator.clipboard.writeText(term.getSelection()); return false; }
-      if (event.code === 'KeyV') { void navigator.clipboard.readText().then(text => term.paste(text)); return false; }
+      // The webview already pastes on Ctrl+Shift+V, as on Ctrl+V: only keep the key from reaching the
+      // program, or the text would be pasted twice.
+      if (event.code === 'KeyV') return false;
       return true;
     });
     const observer = new ResizeObserver(() => { if (el.current?.clientWidth) fitter.fit(); });
@@ -90,9 +92,9 @@ export function TerminalPanel({ item, visible, history, clearRef }: {
   }, [item.Key]);
   useEffect(() => { if (visible) requestAnimationFrame(() => fit.current?.fit()); }, [visible]);
   return <div hidden={!visible} className="terminalPanel">
-    <form className="row" onSubmit={e => { e.preventDefault(); if (query) search.current?.findNext(query); }}>
+    {showSearch && <form className="row" onSubmit={e => { e.preventDefault(); if (query) search.current?.findNext(query); }}>
       <input placeholder="Find in scrollback" value={query} onChange={e => setQuery(e.target.value)} /><button>Find</button>
-    </form>
+    </form>}
     <div className="terminal" ref={el} />
   </div>;
 }

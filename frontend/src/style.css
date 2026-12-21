@@ -353,3 +353,7 @@ code { font: 0.8571rem/1.2857rem var(--font-mono); padding: 1px 5px; border-radi
 .historyDate { font-size: 0.8571rem; }
 .squares { display: flex; flex-wrap: wrap; gap: 3px; }
 .squares i { width: 12px; height: 12px; border-radius: 3px; background: var(--border-strong); }
+
+/* ---------- Claude ---------- */
+.claudeBar { min-height: 32px; }
+.claudeStart { display: grid; justify-items: center; gap: 14px; }

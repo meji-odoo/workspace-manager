@@ -35,7 +35,6 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
   const [repo, setRepo] = useState('community');
   const [gitValue,setGitValue] = useState('');
   const [tags,setTags] = useState(w.TestTags);
-  const [prompt,setPrompt] = useState(w.Prompt);
   const [modules,setModules] = useState(w.Modules);
   const [backup,setBackup] = useState('');
   const [dbConfirm,setDBConfirm] = useState('');
@@ -80,7 +79,14 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
     try {const result = await fn();if (typeof result === 'string') setOutput(result);}
     catch(e){error(String(e));}finally{busy('');}
   };
+  const claude = terms.find(t => t.Kind === 'claude');
   const launch = async (kind: string, target = '', text = '') => {
+    // A workspace has one Claude conversation at a time: text sent to Claude goes into the open one.
+    if (kind === 'claude' && claude) {
+      if (text) await api().TerminalInput(claude.Key, '\x1b[200~' + text + '\x1b[201~\r');
+      select('Claude');
+      return;
+    }
     const next = await startTerminal(w.ID,kind,target,text);
     setSession(next.Key); select(kind === 'claude' ? 'Claude' : 'Terminal');
   };
@@ -151,11 +157,18 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
       {problem && <pre role="alert" className="error">{problem}</pre>}
       {output && <pre className="output">{output}</pre>}
       {section === 'Terminal' && <div className="row wrap"><span className="muted">New terminal in</span>{['workspace',...w.Repos.map(r => r.Name),'postgres','shell'].map(kind => <span key={kind}>{action(kind === 'shell' ? 'Odoo shell' : kind === 'postgres' ? 'PostgreSQL' : kind,() => launch(kind))}</span>)}</div>}
-      {section === 'Claude' && <div className="row wrap"><input className="grow" placeholder="What should Claude work on?" value={prompt} onChange={e => setPrompt(e.target.value)}/>
-        {action('New conversation',() => launch('claude','',prompt),false,'primary')}
-        {(w.Conversations ?? []).map(id => <button key={id} disabled={!!pending || terms.some(t => t.Conversation === id)} onClick={() => void act('Resume Claude',() => launch('claude',id))}>Resume {id.slice(0,8)}</button>)}
+      {section === 'Claude' && !claude && <div className="card emptyCard claudeStart">
+        <p>No Claude conversation is open in this workspace.</p>
+        <div className="row wrap">{action('New conversation',() => launch('claude'),false,'primary')}
+          {(w.Conversations ?? []).slice().reverse().map(id => <button key={id} disabled={!!pending} onClick={() => void act('Resume Claude',() => launch('claude',id))}>Resume {id.slice(0,8)}</button>)}</div>
       </div>}
-      {terminalArea && matching.length > 0 && <div className="row wrap terminalTabs">
+      {section === 'Claude' && claude && <div className="row claudeBar">
+        <span className="status running"><i/>Claude · {claude.Conversation.slice(0,8)}</span>
+        <span className="grow"/>
+        <button className="ghost" onClick={() => setExpanded(!expanded)}>{expanded ? 'Exit full screen' : 'Full screen'}</button>
+        <button className="ghost" onClick={() => void closeTerminal(claude).catch(e => error(String(e)))}><Icon name="close" size={14}/>End conversation</button>
+      </div>}
+      {section === 'Terminal' && <div className="row wrap terminalTabs">
         {matching.map((t,i) => <div className={'terminalTab' + (chosen?.Key === t.Key ? ' on' : '')} key={t.Key}>{t === serverTerm
           ? <button onClick={() => setSession(t.Key)}><span className={'status ' + state}><i/></span>Odoo server</button>
           : <><button onClick={() => setSession(t.Key)}>{t.Kind} {i}</button><button aria-label="Close terminal" onClick={() => void closeTerminal(t).catch(e => error(String(e)))}><Icon name="close" size={12}/></button></>}</div>)}
@@ -163,10 +176,9 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
         {matching.length > 1 && <button className="ghost" onClick={() => setSplit(!split)}>{split ? 'Single view' : 'Split view'}</button>}
         <button className="ghost" onClick={() => setExpanded(!expanded)}>{expanded ? 'Exit full screen' : 'Full screen'}</button>
       </div>}
-      {terminalArea && matching.length === 0 && <div className="card emptyCard">{section === 'Claude' ? 'No conversation yet. Describe the task above and start one.' : 'No terminal open. Pick where to open one above.'}</div>}
       <div hidden={!terminalArea} className={splitWith ? 'split terminalGroup' : 'terminalGroup'}>
         <TerminalPanel item={serverTerm} history={() => api().Log(w.ID,'server',false)} visible={visible && section === 'Terminal' && (chosen?.Key === serverTerm.Key || splitWith?.Key === serverTerm.Key)}/>
-        {terms.map(t => <TerminalPanel key={t.Key} item={t} visible={visible && terminalArea && (chosen?.Key === t.Key || splitWith?.Key === t.Key)}/>)}
+        {terms.map(t => <TerminalPanel key={t.Key} item={t} search={t.Kind !== 'claude'} visible={visible && terminalArea && (chosen?.Key === t.Key || splitWith?.Key === t.Key)}/>)}
       </div>
       {section === 'Server logs' && <div className="row wrap">
         <Segmented label="Output" value={logKind} options={[['server','Odoo server'],['job','Tests and module jobs']]} change={setLogKind}/>
