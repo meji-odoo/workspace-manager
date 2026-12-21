@@ -723,6 +723,9 @@ func TestDiffStatsAddUpBranchAndUncommittedChanges(t *testing.T) {
 	m, _, _ := fixture(t)
 	w := createFixture(t, m, "task/diff")
 	community := w.Repos[0].Path
+	// A clone does not inherit the main clone's local identity; CI has no global one.
+	runGit(t, community, "config", "user.name", "Test")
+	runGit(t, community, "config", "user.email", "test@example.invalid")
 	if err := os.WriteFile(filepath.Join(community, "feature.py"), []byte("a\nb\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
