@@ -139,7 +139,7 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
         <span className={'status ' + state}><i/>{healthText[state]}{status?.Running ? ' · PID ' + status.PID : ''}</span>
         <span className="mono">{w.Branch}</span>
         <span>{w.Database}</span>
-        <span>:{w.HTTP}</span>
+        <span title={status?.Running ? 'Port chosen when the server started' : 'Saved port, used when the first port of Settings is busy'}>localhost:{status?.Running && status.HTTP ? status.HTTP : w.HTTP}</span>
         <span>{w.Repos.map(r => r.Name).join(' · ')}</span>
       </div>
       {!ready && <div className="card notice">
@@ -215,6 +215,7 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
           <div className="row align-end"><Field label="New backup directory"><input value={backup} onChange={e => setBackup(e.target.value)} placeholder="/absolute/path/to/new-backup"/></Field>
             {action('Export database and filestore',() => api().Database(w.ID,'backup',backup,''),!backup)}</div></section>
         <section className="card panel"><h3>Ports</h3>
+          <p className="hint">Odoo starts on the first ports of Settings (8069 and 8072 by default) when they are free, so the running workspace keeps the same address. These ports are used when they are busy.</p>
           <div className="row align-end"><Field label="HTTP port"><input type="number" value={http || ''} onChange={e => setHTTP(Number(e.target.value))}/></Field><Field label="Gevent port"><input type="number" value={gevent || ''} onChange={e => setGevent(Number(e.target.value))}/></Field>
             {action('Save ports',async () => {await api().Ports(w.ID,http,gevent);await changed();})}</div></section>
         {w.DBManaged && <section className="card panel dangerZone"><h3>Drop database</h3>
@@ -340,7 +341,7 @@ function App() {
   ];
   return <div className="app">
     <aside className="sidebar">
-      <div className="brand"><Mark/><div><strong>Workspaces</strong><small>Odoo Workspace Manager · v0.2.0</small></div></div>
+      <div className="brand"><Mark/><div><strong>Workspaces</strong><small>Odoo Workspace Manager · v0.3.0</small></div></div>
       <div className="row searchRow">
         <label className="search"><Icon name="search"/><input aria-label="Search workspaces" placeholder="Find a workspace" value={search} onChange={e => setSearch(e.target.value)}/></label>
         <button className="primary square" disabled={!state} aria-label="New workspace" title="New workspace (Ctrl+Shift+N)" onClick={() => openCreate()}><Icon name="plus"/></button>

@@ -25,9 +25,10 @@ type process struct {
 	started time.Time
 }
 type ProcessStatus struct {
-	Running bool
-	PID     int
-	Started time.Time
+	Running      bool
+	PID          int
+	Started      time.Time
+	HTTP, Gevent int // for the server: the ports it was started on
 }
 
 func (p *process) stop() {
@@ -68,12 +69,13 @@ func (m *Manager) ServerStatus(id, kind string) ProcessStatus {
 	defer m.mu.Unlock()
 	if kind == "server" {
 		if pid := m.serverPID(id); pid != 0 {
-			return ProcessStatus{true, pid, m.terminals[serverKey(id)].started}
+			p := m.ports[id]
+			return ProcessStatus{Running: true, PID: pid, Started: m.terminals[serverKey(id)].started, HTTP: p[0], Gevent: p[1]}
 		}
 		return ProcessStatus{}
 	}
 	if p := m.processes[id+":"+kind]; p != nil {
-		return ProcessStatus{true, p.cmd.Process.Pid, p.started}
+		return ProcessStatus{Running: true, PID: p.cmd.Process.Pid, Started: p.started}
 	}
 	return ProcessStatus{}
 }
@@ -258,7 +260,37 @@ func (m *Manager) Command(id, action, value string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	if action == "server" {
+		if w.HTTP, w.Gevent, err = choosePorts(s, w); err != nil {
+			return nil, err
+		}
+	}
 	return odooCommandFor(w, s, action, value, action == "server" && databaseInitialized(s, w))
+}
+
+// choosePorts picks the ports of a server when it starts: the preferred pair (8069 and 8072 by default,
+// the first ports of Settings) when both are free, so the running workspace keeps one address;
+// otherwise the workspace's own ports; otherwise the next free ones.
+func choosePorts(s Settings, w Workspace) (int, int, error) {
+	preferred := [2]int{s.HTTPStart, s.GeventStart}
+	if preferred[0] == 0 {
+		preferred[0] = 8069
+	}
+	if preferred[1] == 0 {
+		preferred[1] = 8072
+	}
+	for _, pair := range [][2]int{preferred, {w.HTTP, w.Gevent}} {
+		if pair[0] > 0 && pair[1] > 0 && pair[0] != pair[1] && available(pair[0]) && available(pair[1]) {
+			return pair[0], pair[1], nil
+		}
+	}
+	used := map[int]bool{}
+	httpPort, err := allocate(0, preferred[0], used)
+	if err != nil {
+		return 0, 0, err
+	}
+	gevent, err := allocate(0, preferred[1], used)
+	return httpPort, gevent, err
 }
 func (m *Manager) Config(id, contents string, write bool) (string, error) {
 	m.mutation.Lock()
@@ -319,6 +351,11 @@ func (m *Manager) Start(id, action, value string) error {
 	s, err := m.settings()
 	if err != nil {
 		return err
+	}
+	if action == "server" {
+		if w.HTTP, w.Gevent, err = choosePorts(s, w); err != nil {
+			return err
+		}
 	}
 	args, err := odooCommandFor(w, s, action, value, action == "server" && databaseInitialized(s, w))
 	if err != nil {

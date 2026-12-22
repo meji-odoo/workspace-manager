@@ -158,7 +158,11 @@ func (m *Manager) OpenResource(id, kind string) error {
 	var path string
 	switch kind {
 	case "odoo":
-		path = fmt.Sprintf("http://127.0.0.1:%d", w.HTTP)
+		port := w.HTTP
+		if status := m.ServerStatus(w.ID, "server"); status.Running && status.HTTP != 0 {
+			port = status.HTTP // the port chosen when the server started
+		}
+		path = fmt.Sprintf("http://localhost:%d", port)
 	case "pr":
 		if _, _, err = pullURL(w.PR); err != nil {
 			return err

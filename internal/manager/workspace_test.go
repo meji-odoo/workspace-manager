@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -282,8 +283,8 @@ func TestServerRunsInAShellInCommunity(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer m.Shutdown()
-			if !m.ServerStatus(w.ID, "server").Running {
-				t.Fatal("server not reported as running")
+			if status := m.ServerStatus(w.ID, "server"); !status.Running || status.HTTP == 0 || status.Gevent == 0 {
+				t.Fatalf("server not reported as running on its ports: %+v", status)
 			}
 			logPath := filepath.Join(w.Path, "logs", "server.log")
 			waitForLog(t, logPath, "VENV=/")
@@ -458,6 +459,42 @@ func TestWorkspacesHaveTheirOwnGitAndShareBranchNames(t *testing.T) {
 	runGit(t, s.Community, "fetch", w.Repos[0].Path, "task-x:task-x")
 	if err = m.Delete(w.ID, false); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func freePort(t *testing.T) int {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port
+}
+
+func TestServerPrefersTheFirstPortsWhenFree(t *testing.T) {
+	preferredHTTP, preferredGevent, ownHTTP, ownGevent := freePort(t), freePort(t), freePort(t), freePort(t)
+	s := Settings{HTTPStart: preferredHTTP, GeventStart: preferredGevent}
+	w := Workspace{HTTP: ownHTTP, Gevent: ownGevent}
+	if h, g, err := choosePorts(s, w); err != nil || h != preferredHTTP || g != preferredGevent {
+		t.Fatalf("free preferred ports not used: %d %d %v", h, g, err)
+	}
+	busy, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(preferredHTTP)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	if h, g, err := choosePorts(s, w); err != nil || h != ownHTTP || g != ownGevent {
+		t.Fatalf("workspace ports not used when the preferred one is busy: %d %d %v", h, g, err)
+	}
+	ownBusy, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(ownHTTP)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ownBusy.Close()
+	h, g, err := choosePorts(s, w)
+	if err != nil || h == preferredHTTP || h == ownHTTP || h == g || !available(h) || !available(g) {
+		t.Fatalf("no free fallback: %d %d %v", h, g, err)
 	}
 }
 

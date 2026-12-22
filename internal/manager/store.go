@@ -51,7 +51,9 @@ type Manager struct {
 	mu        sync.Mutex
 	processes map[string]*process
 	terminals map[string]*terminal
-	emit      func(string, any)
+	// ports holds the HTTP and gevent ports of each running server, chosen when it started.
+	ports map[string][2]int
+	emit  func(string, any)
 }
 
 func Defaults() Settings {
@@ -103,7 +105,7 @@ func Open(dir string, emit func(string, any)) (*Manager, error) {
 		db.Close()
 		return nil, err
 	}
-	m := &Manager{db: db, lock: lock, emit: emit, processes: map[string]*process{}, terminals: map[string]*terminal{}}
+	m := &Manager{db: db, lock: lock, emit: emit, processes: map[string]*process{}, terminals: map[string]*terminal{}, ports: map[string][2]int{}}
 	// Interrupted provisioning retains its journal and files for inspection.
 	all, err := m.Snapshot()
 	if err == nil {

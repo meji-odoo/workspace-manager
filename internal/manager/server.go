@@ -152,6 +152,7 @@ func (m *Manager) startServer(s Settings, w Workspace, args []string) error {
 		}
 	}
 	t.started = time.Now()
+	m.ports[w.ID] = [2]int{w.HTTP, w.Gevent}
 	// Typed as you would: ./odoo-bin, since the shell already has the virtual environment active.
 	line := args
 	if len(args) > 1 && args[1] == "odoo-bin" {
