@@ -24,6 +24,7 @@ export type Status = { Running: boolean; PID: number; Started: string; HTTP?: nu
 export type RecordData = { id?: number; description?: string; display_name?: string; name?: string; state?: string; result?: string; global_state?: string; global_result?: string; logs?: { canonical_tag?: string; message?: string; level?: string; known_error?: { id?: number } }[]; contents?: { canonical_tag?: string; content?: string }[]; children?: RecordData[]; slots?: Slot[]; commits?: { repo: string; sha: string }[]; create_date?: string; build_time?: number; config?: string };
 export type Slot = { build?: RecordData | false; trigger?: { id: number; name: string; purpose?: string }; skipped?: boolean; manual?: boolean };
 export type Report = { URL: string; ID: string; Kind: string; Refreshed: string; CommitVerification: string; Record: RecordData; Parent?: RecordData; RelatedBuild?: RecordData };
+export type Update = { Current: string; Latest: string; Available: boolean; Installable: boolean; URL: string; Notes: string; Published: string };
 
 type API = {
   Snapshot(): Promise<State>;
@@ -57,14 +58,18 @@ type API = {
   DiffStats(id: string): Promise<DiffSummary>;
   Database(id: string, action: string, path: string, confirm: string): Promise<string>;
   Ports(id: string, http: number, gevent: number): Promise<void>;
+  Version(): Promise<string>;
+  CheckUpdate(): Promise<Update>;
+  InstallUpdate(): Promise<string>;
 };
 declare global {
   interface Window {
-    go: { manager: { Manager: API } };
+    go: { manager: { Manager: API }; main: { App: { Restart(): Promise<void> } } };
     runtime: { EventsOn(name: string, cb: (value: never) => void): () => void; BrowserOpenURL(url: string): void; ClipboardSetText(text: string): Promise<boolean> };
   }
 }
 export const api = () => window.go.manager.Manager;
+export const restartApp = () => window.go.main.App.Restart();
 export function listen<T>(name: string, callback: (value: T) => void) {
   return window.runtime.EventsOn(name, callback);
 }

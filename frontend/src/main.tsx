@@ -5,6 +5,7 @@ import { AskHost, CreateForm, Dialog, Field, Menu, Segmented, SettingsPage, ask,
 import { Icon, Mark } from './icons';
 import { Runbot } from './runbot';
 import { TerminalPanel, terminalEvents } from './terminals';
+import { UpdateDialog, useUpdate, useVersion } from './update';
 import './style.css';
 
 const sections = ['Terminal', 'Claude', 'Server logs', 'Git', 'Database', 'Tests', 'Runbot'] as const;
@@ -244,7 +245,9 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
 function App() {
   const [state,setState] = useState<State>();
   const [active,setActive] = useState('');
-  const [modal,setModal] = useState<'create' | 'templates'>();
+  const [modal,setModal] = useState<'create' | 'templates' | 'update'>();
+  const update = useUpdate();
+  const version = useVersion();
   const [settingsOpen,showSettings] = useState(false);
   const [seed,setSeed] = useState<Partial<Workspace>>();
   const [terms,setTerms] = useState<Record<string,Term[]>>({});
@@ -341,7 +344,7 @@ function App() {
   ];
   return <div className="app">
     <aside className="sidebar">
-      <div className="brand"><Mark/><div><strong>Workspaces</strong><small>Odoo Workspace Manager · v0.3.0</small></div></div>
+      <div className="brand"><Mark/><div><strong>Workspaces</strong><small>Odoo Workspace Manager{version && ' · ' + version}</small></div></div>
       <div className="row searchRow">
         <label className="search"><Icon name="search"/><input aria-label="Search workspaces" placeholder="Find a workspace" value={search} onChange={e => setSearch(e.target.value)}/></label>
         <button className="primary square" disabled={!state} aria-label="New workspace" title="New workspace (Ctrl+Shift+N)" onClick={() => openCreate()}><Icon name="plus"/></button>
@@ -366,6 +369,7 @@ function App() {
       <footer className="sidebarFooter">
         <button className={'grow' + (settingsOpen ? ' on' : '')} disabled={!state} onClick={() => showSettings(!settingsOpen)}><Icon name="gear"/>Settings<kbd>Ctrl ,</kbd></button>
         <button className="square" disabled={!state} onClick={() => setModal('templates')} title="Templates" aria-label="Templates"><Icon name="copy"/></button>
+        {update?.Available && <button className="square updateButton" onClick={() => setModal('update')} title={'Update to version ' + update.Latest} aria-label={'Update to version ' + update.Latest}><Icon name="download"/></button>}
         <button className="square" disabled={!state} onClick={toggleTheme} title={dark ? 'Switch to light theme' : 'Switch to dark theme'} aria-label="Toggle theme"><Icon name={dark ? 'moon' : 'sun'}/></button>
       </footer>
     </aside>
@@ -402,6 +406,7 @@ function App() {
       <div className="row wrap"><button onClick={() => void copy(templateJSON)}>Copy JSON</button><button onClick={() => void attempt(async () => {await api().Template(JSON.parse(templateJSON),false);await refresh();})}>Save edited or imported template</button>
         <button onClick={() => void attempt(async () => {await api().Template({...JSON.parse(templateJSON),ID:''},false);await refresh();})}>Save as new template</button></div>
     </div></Dialog>}
+    {update?.Available && modal === 'update' && <UpdateDialog update={update} close={() => setModal(undefined)}/>}
     <AskHost/>
     {deleting && <Dialog title={'Remove ' + deleting.Name} close={() => setDeleting(undefined)}><div className="stack">
       <p>Odoo, tests and the terminals of this workspace are stopped, {deleting.DBManaged ? <>its database <code>{deleting.Database}</code> is dropped, </> : null}then its worktrees and its folder are deleted:</p>

@@ -14,6 +14,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	"odoo-workspace-manager/internal/manager"
 
@@ -30,6 +31,19 @@ var assets embed.FS
 //go:embed packaging/odoo-workspace-manager.png
 var icon []byte
 
+// App holds the window-level actions that the manager cannot do itself.
+type App struct {
+	ctx     context.Context
+	restart bool
+}
+
+// Restart closes the app (stopping its servers and terminals as on any exit) and starts it again,
+// so an installed update takes effect.
+func (a *App) Restart() {
+	a.restart = true
+	runtime.Quit(a.ctx)
+}
+
 func main() {
 	// GNOME finds the launcher (and so the icon) from the window's WM_CLASS, which GTK takes from the
 	// program name when it starts. Wails sets ProgramName only after creating the window, so set it first.
@@ -38,10 +52,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	var appContext context.Context
+	app := &App{}
 	m, err := manager.Open(filepath.Join(config, "odoo-workspace-manager"), func(event string, data any) {
-		if appContext != nil {
-			runtime.EventsEmit(appContext, event, data)
+		if app.ctx != nil {
+			runtime.EventsEmit(app.ctx, event, data)
 		}
 	})
 	if err != nil {
@@ -51,12 +65,20 @@ func main() {
 		Title: "Odoo Workspace Manager", Width: 1380, Height: 900, MinWidth: 820, MinHeight: 600,
 		BackgroundColour: options.NewRGB(20, 24, 32),
 		AssetServer:      &assetserver.Options{Assets: assets},
-		OnStartup:        func(ctx context.Context) { appContext = ctx },
+		OnStartup:        func(ctx context.Context) { app.ctx = ctx },
 		OnShutdown:       func(context.Context) { m.Shutdown() },
-		Bind:             []interface{}{m},
+		Bind:             []interface{}{m, app},
 		// The window icon replaces the generic one in the dock; the program name matches the launcher's StartupWMClass.
 		Linux: &linux.Options{Icon: icon, ProgramName: "odoo-workspace-manager"},
 	}); err != nil {
+		log.Fatal(err)
+	}
+	if app.restart {
+		// The manager has released its lock on shutdown; os.Executable already names the updated file.
+		exe, err := os.Executable()
+		if err == nil {
+			err = syscall.Exec(exe, os.Args, os.Environ())
+		}
 		log.Fatal(err)
 	}
 }
