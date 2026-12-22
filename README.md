@@ -71,6 +71,8 @@ odoo-workspace-manager
 
 The package adds an application-menu launcher. Uninstalling keeps your worktrees, databases and settings.
 
+When a newer release is out, a download button appears next to Settings: it shows the release notes, downloads the package, checks it against the release's `SHA256SUMS`, installs it after asking for your password, and restarts the app when you choose.
+
 ## First workspace
 
 1. Open **Settings** (Ctrl+,) and check the paths of your clones, the Python of your Odoo virtual environment, PostgreSQL and the Claude wrapper. Empty fields show the default they use.
@@ -103,10 +105,10 @@ make build
 | `make desktop` | Register the launcher and icon for your user, so GNOME shows the app's icon when it runs from `build/bin` |
 | `make test` | Go race tests and Vitest |
 | `make lint` | gofmt, go vet, ESLint and TypeScript |
-| `make package VERSION=0.3.0` | Build the Debian package |
+| `make package VERSION=0.4.0` | Build the Debian package |
 | `make install` / `make uninstall` | Install or remove the package with apt |
 
-Set `OWM_TEST_INITDB=/usr/lib/postgresql/16/bin/initdb` to also run the PostgreSQL tests against a temporary cluster. CI runs lint, tests and packaging on every push; pushing a tag such as `v0.3.0` publishes a release with the `.deb` and its checksum.
+Set `OWM_TEST_INITDB=/usr/lib/postgresql/16/bin/initdb` to also run the PostgreSQL tests against a temporary cluster. CI runs lint, tests and packaging on every push; pushing a tag such as `v0.4.0` publishes a release with the `.deb` and its checksum.
 
 ## Troubleshooting
 
@@ -117,7 +119,13 @@ Set `OWM_TEST_INITDB=/usr/lib/postgresql/16/bin/initdb` to also run the PostgreS
 - **PostgreSQL authentication.** Use peer authentication or a `~/.pgpass` file; the app never stores passwords.
 - **Port already in use.** Enter other ports in **Database**, or clear them to allocate free ones.
 - **Claude's access.** Claude starts in the workspace with the same access as your usual sandboxed session (the folder holding the Odoo clones), so Git works on the worktrees.
+- **No update button.** The app checks for releases when it starts and every six hours, and needs access to github.com. Development builds (`build/bin`) point to the release page instead of installing.
+- **The menu opens an older version.** `make desktop` adds a launcher for `build/bin` that hides the installed one: remove `~/.local/share/applications/odoo-workspace-manager.desktop`.
 - **No icon in the dock.** Run `make desktop` once when you use the app from `build/bin`.
 - **`ENOSPC` file watchers.** Editors can exhaust inotify watches; `make dev` polls instead, and raising `fs.inotify.max_user_watches` helps everything else.
+
+## Contributing
+
+`master` only changes through pull requests. Fork the repository, make your change on a branch, run `make lint test`, and open a pull request against `master`; CI runs the same checks on it.
 
 See [Architecture](ARCHITECTURE.md) and [Implementation status](TASKS.md).

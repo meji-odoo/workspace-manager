@@ -217,6 +217,9 @@ main { position: relative; min-width: 0; overflow: auto; display: flex; flex-dir
 .sidebarFooter { display: flex; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border); }
 .sidebarFooter .grow { justify-content: flex-start; }
 .sidebarFooter .on { background: var(--tint-bg); color: var(--tint-ink); }
+.sidebarFooter .updateButton { position: relative; color: var(--tint-ink); }
+.sidebarFooter .updateButton::after { content: ''; position: absolute; top: 5px; right: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--running); }
+.updateNotes { max-height: 260px; overflow: auto; white-space: pre-wrap; }
 
 /* ---------- Workspace ---------- */
 .workspace { flex: 1; display: flex; flex-direction: column; width: 100%; max-width: 84rem; margin: 0 auto; padding: 0 32px; min-height: 0; }

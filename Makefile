@@ -1,7 +1,7 @@
 -include .dev.local.mk
 
 APP := odoo-workspace-manager
-VERSION ?= 0.3.0
+VERSION ?= 0.4.0
 GO ?= go
 WAILS ?= $(shell $(GO) env GOPATH)/bin/wails
 DESKTOP_TAGS := desktop,production,webkit2_41
@@ -20,7 +20,7 @@ dev:
 build:
 	npm --prefix frontend run build
 	mkdir -p build/bin
-	CGO_ENABLED=1 $(GO) build -tags $(DESKTOP_TAGS) -trimpath -o build/bin/$(APP) .
+	CGO_ENABLED=1 $(GO) build -tags $(DESKTOP_TAGS) -trimpath -ldflags "-X $(APP)/internal/manager.Version=$(VERSION)" -o build/bin/$(APP) .
 
 test:
 	$(GO) test -race ./internal/...
