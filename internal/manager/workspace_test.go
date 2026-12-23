@@ -783,6 +783,84 @@ func TestDiffStatsAddUpBranchAndUncommittedChanges(t *testing.T) {
 	}
 }
 
+func TestWorkspaceFollowsTheBranchCheckedOutLater(t *testing.T) {
+	m, _, _ := fixture(t)
+	w, err := m.Create(Workspace{Name: "Quick look", Base: "19.0", DBMode: "skip", Repos: []Repo{{Name: "community", Mode: "base"}, {Name: "enterprise", Mode: "detached"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	branch := func() (Workspace, bool) {
+		t.Helper()
+		sum, err := m.DiffStats(w.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := m.workspace(w.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got, sum.BranchChanged
+	}
+	// On the base branch and detached: no task branch, and nothing to save.
+	if got, changed := branch(); changed || got.Branch != "" {
+		t.Fatalf("branch %q, changed %v", got.Branch, changed)
+	}
+	runGit(t, w.Repos[1].Path, "switch", "-c", "19.0-task-meji")
+	got, changed := branch()
+	if !changed || got.Branch != "19.0-task-meji" || got.Repos[1].Branch != "19.0-task-meji" || got.Repos[0].Branch != "19.0" {
+		t.Fatalf("branch not followed: changed %v, %+v", changed, got)
+	}
+	if _, changed = branch(); changed {
+		t.Fatal("an unchanged branch was saved again")
+	}
+	runGit(t, w.Repos[1].Path, "switch", "--detach")
+	if got, _ = branch(); got.Branch != "" || got.Repos[1].Branch != "" {
+		t.Fatalf("detached HEAD still shows a branch: %+v", got)
+	}
+}
+
+func TestFetchBaseUpdatesEveryRepositoryAndFastForwardsOnly(t *testing.T) {
+	m, s, _ := fixture(t)
+	w, err := m.Create(Workspace{Name: "Fetch", Base: "19.0", Branch: "task", DBMode: "skip", Repos: []Repo{{Name: "community", Mode: "base"}, {Name: "enterprise", Mode: "new"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	community, enterprise := w.Repos[0].Path, w.Repos[1].Path
+	old := runGit(t, enterprise, "rev-parse", "HEAD")
+	runGit(t, enterprise, "branch", "-f", "19.0", old) // a local base branch, not checked out
+	upstream := func(repo string) string {
+		t.Helper()
+		runGit(t, repo, "commit", "--allow-empty", "-m", "upstream")
+		return runGit(t, repo, "rev-parse", "HEAD")
+	}
+	newCommunity, newEnterprise := upstream(s.Community), upstream(s.Enterprise)
+	report, err := m.FetchBase(w.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for repo, want := range map[string]map[string]string{
+		community:  {"HEAD": newCommunity, "refs/remotes/odoo/19.0": newCommunity},
+		enterprise: {"refs/heads/19.0": newEnterprise, "refs/remotes/odoo/19.0": newEnterprise, "HEAD": old},
+	} {
+		for ref, rev := range want {
+			if got := runGit(t, repo, "rev-parse", ref); got != rev {
+				t.Fatalf("%s %s is %s, want %s\n%s", filepath.Base(repo), ref, got, rev, report)
+			}
+		}
+	}
+	// A checked-out base branch with uncommitted changes is fetched but not moved.
+	if err = os.WriteFile(filepath.Join(community, "tracked"), []byte("changed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	newer := upstream(s.Community)
+	if report, err = m.FetchBase(w.ID); err != nil || !strings.Contains(report, "uncommitted changes") {
+		t.Fatalf("report %q, error %v", report, err)
+	}
+	if runGit(t, community, "rev-parse", "HEAD") != newCommunity || runGit(t, community, "rev-parse", "refs/remotes/odoo/19.0") != newer {
+		t.Fatal("a dirty checked-out base branch was moved, or its remote branch not fetched")
+	}
+}
+
 func TestRunbotBranchUsesTheBundleOfTheBranch(t *testing.T) {
 	m, _, _ := fixture(t)
 	w := createFixture(t, m, "master-food-meji")

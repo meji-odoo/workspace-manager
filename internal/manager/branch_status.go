@@ -8,9 +8,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -168,6 +171,8 @@ type RepoDiff struct {
 type DiffSummary struct {
 	Files, Added, Removed, Untracked, Commits int
 	Repos                                     []RepoDiff
+	// BranchChanged is true when the saved branches were updated to the checked-out ones.
+	BranchChanged bool
 }
 
 // DiffStats adds up, for every repository, the changes of the branch since the base version
@@ -198,7 +203,52 @@ func (m *Manager) DiffStats(id string) (DiffSummary, error) {
 	sort.SliceStable(sum.Repos, func(i, j int) bool {
 		return sum.Repos[i].Added+sum.Repos[i].Removed > sum.Repos[j].Added+sum.Repos[j].Removed
 	})
-	return sum, nil
+	sum.BranchChanged, err = m.followBranches(ctx, w)
+	return sum, err
+}
+
+// followBranches saves the branch checked out in each repository, so a branch created or switched to
+// in a terminal shows in the header, the search and Runbot. The workspace branch is the first one that is
+// not the repository's base (a repository left on its base branch is not the task's branch), or none.
+func (m *Manager) followBranches(ctx context.Context, w Workspace) (bool, error) {
+	current := map[string]string{}
+	for _, r := range w.Repos {
+		out, err := git(ctx, r.Path, "branch", "--show-current")
+		if err != nil {
+			return false, nil // a repository being rewritten is read again at the next refresh
+		}
+		current[r.Name] = strings.TrimSpace(out)
+	}
+	m.mutation.Lock()
+	defer m.mutation.Unlock()
+	w, err := m.workspace(w.ID) // saved again, as other changes may have happened meanwhile
+	if err != nil || w.Status != "ready" {
+		return false, err
+	}
+	branch, changed := "", false
+	for i, r := range w.Repos {
+		b, ok := current[r.Name]
+		if !ok {
+			continue
+		}
+		if r.Branch != b {
+			w.Repos[i].Branch, changed = b, true
+		}
+		base := r.Base
+		if base == "" {
+			base = w.Base
+		}
+		if branch == "" && b != base {
+			branch = b
+		}
+	}
+	if w.Branch != branch {
+		w.Branch, changed = branch, true
+	}
+	if !changed {
+		return false, nil
+	}
+	return true, m.save("workspace", w.ID, w)
 }
 
 func repoDiff(ctx context.Context, w Workspace, r Repo) (RepoDiff, error) {
@@ -243,4 +293,103 @@ func repoDiff(ctx context.Context, w Workspace, r Repo) (RepoDiff, error) {
 		d.Untracked = len(strings.Split(s, "\n"))
 	}
 	return d, nil
+}
+
+// FetchBase fetches the base branch of every repository of the workspace from its remote (odoo, ent, …),
+// in parallel, and fast-forwards the local branch of that name when it can: checked out and clean, or not
+// checked out and behind. It never merges, rebases or resets; what it skips is said in the report.
+func (m *Manager) FetchBase(id string) (string, error) {
+	w, err := m.workspace(id)
+	if err != nil {
+		return "", err
+	}
+	if w.Status != "ready" {
+		return "", errors.New("the workspace is not ready")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	reports := make([]string, len(w.Repos))
+	failed := make([]bool, len(w.Repos))
+	var wg sync.WaitGroup
+	for i, r := range w.Repos {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			report, err := fetchBase(ctx, w, r)
+			reports[i] = report
+			if err != nil {
+				failed[i] = true
+				reports[i] = fmt.Sprintf("%s: %v", r.Name, err)
+			}
+		}()
+	}
+	wg.Wait()
+	report := strings.Join(reports, "\n")
+	if slices.Contains(failed, true) {
+		return "", errors.New(report)
+	}
+	return report, nil
+}
+
+var commitID = regexp.MustCompile(`^[0-9a-fA-F]{7,64}$`)
+
+func fetchBase(ctx context.Context, w Workspace, r Repo) (string, error) {
+	base := r.Base
+	if base == "" {
+		base = w.Base
+	}
+	switch {
+	case base == "" || commitID.MatchString(base):
+		return r.Name + ": no base branch to fetch", nil
+	case r.Remote == "":
+		return "", errors.New("no remote to fetch " + base + " from (set one in Settings)")
+	}
+	tracking := "refs/remotes/" + r.Remote + "/" + base
+	short := func(rev string) string { return rev[:min(len(rev), 10)] }
+	before, _ := git(ctx, r.Path, "rev-parse", "--verify", "--quiet", tracking)
+	if _, err := git(ctx, r.Path, "fetch", "--no-tags", "--end-of-options", r.Remote, "+refs/heads/"+base+":"+tracking); err != nil {
+		return "", err
+	}
+	after, err := git(ctx, r.Path, "rev-parse", "--verify", tracking)
+	if err != nil {
+		return "", err
+	}
+	before, after = strings.TrimSpace(before), strings.TrimSpace(after)
+	line := fmt.Sprintf("%s: %s/%s is up to date (%s)", r.Name, r.Remote, base, short(after))
+	if before != after {
+		line = fmt.Sprintf("%s: %s/%s updated %s → %s", r.Name, r.Remote, base, short(before), short(after))
+		if before == "" {
+			line = fmt.Sprintf("%s: %s/%s fetched (%s)", r.Name, r.Remote, base, short(after))
+		}
+	}
+	local, err := git(ctx, r.Path, "rev-parse", "--verify", "--quiet", "refs/heads/"+base)
+	if err != nil {
+		return line, nil // no local branch of that name to update
+	}
+	local = strings.TrimSpace(local)
+	switch {
+	case local == after:
+		return line, nil
+	case !isAncestor(ctx, r.Path, local, after):
+		return line + "; local " + base + " has its own commits, left as is", nil
+	}
+	current, _ := git(ctx, r.Path, "branch", "--show-current")
+	if strings.TrimSpace(current) != base {
+		if _, err = git(ctx, r.Path, "update-ref", "refs/heads/"+base, after, local); err != nil {
+			return "", err
+		}
+		return line + "; local " + base + " fast-forwarded", nil
+	}
+	if dirty, err := git(ctx, r.Path, "status", "--porcelain", "--untracked-files=no"); err != nil || strings.TrimSpace(dirty) != "" {
+		return line + "; " + base + " is checked out with uncommitted changes, left as is", nil
+	}
+	if _, err = git(ctx, r.Path, "merge", "--ff-only", "--quiet", after); err != nil {
+		return "", err
+	}
+	return line + "; checked-out " + base + " fast-forwarded", nil
+}
+
+func isAncestor(ctx context.Context, dir, ancestor, rev string) bool {
+	_, err := git(ctx, dir, "merge-base", "--is-ancestor", ancestor, rev)
+	return err == nil
 }

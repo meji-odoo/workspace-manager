@@ -199,6 +199,9 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
               if (op === 'status') updateBadge('git',/^((UU|AA|DD|AU|UA|DU|UD) )/m.test(result) ? 'Conflicts' : result.trim().split('\n').length > 1 ? 'Changes' : '');
               return result;
             })}</span>)}</div></section>
+        <section className="card panel"><h3>Base branches</h3>
+          <p className="hint">Fetches the base branch of every repository ({w.Repos.map(r => r.Name + ' ' + (r.Base || w.Base)).join(', ')}) from its remote, and fast-forwards the local branch of that name when it has no commits or changes of its own.</p>
+          <div className="row">{action('Fetch base branches',async () => {const result = await api().FetchBase(w.ID);diffChanged();return result;})}</div></section>
         <section className="card panel"><h3>Change</h3>
           <Field label="File path or commit message"><input value={gitValue} onChange={e => setGitValue(e.target.value)}/></Field>
           <div className="row wrap">{(['stage','unstage','commit','push','pr-create'] as const).map(op => <span key={op}>{action(op,async () => {
@@ -263,7 +266,10 @@ function App() {
   const [systemDark,setSystemDark] = useState(() => window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? true);
   const refresh = async () => {setState(await api().Snapshot());};
   const [diffs,setDiffs] = useState<Record<string, DiffSummary>>({});
-  const loadDiff = (id: string) => void api().DiffStats(id).then(d => setDiffs(old => ({...old,[id]:d}))).catch(() => {});
+  const loadDiff = (id: string) => void api().DiffStats(id).then(d => {
+    setDiffs(old => ({...old,[id]:d}));
+    if (d.BranchChanged) void refresh().catch(() => {}); // a branch created or switched to in a terminal
+  }).catch(() => {});
   const readyIDs = (state?.Workspaces ?? []).filter(w => w.Status === 'ready' && !w.Archived).map(w => w.ID).join(',');
   useEffect(() => {
     if (!readyIDs) return;
