@@ -374,3 +374,14 @@ func (m *Manager) Reorder(ids []string) error {
 	defer m.mutation.Unlock()
 	return m.reorderImpl(ids)
 }
+
+// Notify shows a desktop notification with notify-send (package libnotify-bin). Without it, nothing is shown.
+func (m *Manager) Notify(title, body string) error {
+	if _, err := exec.LookPath("notify-send"); err != nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := command(ctx, "", "notify-send", "--app-name=Odoo Workspace Manager", "--icon=odoo-workspace-manager", "--", title, body)
+	return err
+}

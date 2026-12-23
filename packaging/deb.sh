@@ -27,7 +27,7 @@ Maintainer: Odoo Workspace Manager contributors
 Section: devel
 Priority: optional
 Depends: libc6 (>= 2.34), libgtk-3-0t64, libwebkit2gtk-4.1-0, git, postgresql-client, xdg-utils
-Recommends: gh, bubblewrap, pkexec
+Recommends: gh, bubblewrap, pkexec, libnotify-bin
 Description: Manage isolated Odoo development workspaces
  Manage linked Git worktrees, Odoo processes, PostgreSQL databases, and
  interactive terminals from a local desktop application.

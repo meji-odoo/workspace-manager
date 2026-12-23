@@ -27,6 +27,9 @@ export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
 export function Mark() {
   return <svg className="mark" width="36" height="36" viewBox="0 0 36 36" aria-hidden="true">
     <rect x="1" y="1" width="32" height="32" rx="7" className="markBox"/>
-    <circle cx="17" cy="17" r="8" className="markRing" fill="none" strokeWidth="4"/>
+    {/* A git graph whose two commits are Odoo rings, as in the app icon. */}
+    <path d="M10.8 13.9V28.4M10.8 16.7C10.8 21.3 23.5 16.4 23.5 21" className="markRing" fill="none" strokeWidth="2.2" strokeLinecap="round"/>
+    <circle cx="10.8" cy="9.9" r="4.3" className="markRing" fill="none" strokeWidth="2.8"/>
+    <circle cx="23.5" cy="24.1" r="4.3" className="markRing markCommit" strokeWidth="2.8"/>
   </svg>;
 }

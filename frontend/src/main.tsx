@@ -4,12 +4,18 @@ import { api, copy, lines, listen, type DiffSummary, type LogEvent, type State, 
 import { AskHost, CreateForm, Dialog, Field, Menu, Segmented, SettingsPage, ask, confirmAction, textSizeOf, themeOf, type MenuItem } from './forms';
 import { Icon, Mark } from './icons';
 import { Runbot } from './runbot';
-import { TerminalPanel, terminalEvents } from './terminals';
+import { TerminalPanel, altDigit, terminalEvents } from './terminals';
 import { UpdateDialog, useUpdate, useVersion } from './update';
 import './style.css';
 
 const sections = ['Terminal', 'Claude', 'Server logs', 'Git', 'Database', 'Tests', 'Runbot'] as const;
 type Section = typeof sections[number];
+/** The section and log shown in each workspace, kept in this browser profile so a restart reopens them. */
+function remembered<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
+  try { const value = localStorage.getItem(key) as T | null; return value && allowed.includes(value) ? value : fallback; } catch { return fallback; }
+}
+function without<T>(record: Record<string, T>, key: string) { const copy = {...record}; delete copy[key]; return copy; }
+function remember(key: string, value: string) { try { localStorage.setItem(key, value); } catch { /* storage unavailable */ } }
 type Health = 'running' | 'error' | 'attention' | 'stopped';
 const compact = (n: number) => n >= 1000 ? (n / 1000).toFixed(n >= 10000 ? 0 : 1) + 'k' : String(n);
 const diffTitle = (d: DiffSummary) => (d.Repos ?? []).map(r => `${r.Name}: +${r.Added} −${r.Removed} in ${r.Files} files, ${r.Commits} commits${r.Untracked ? `, ${r.Untracked} untracked` : ''}`).join('\n');
@@ -31,8 +37,12 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
   terms: Term[]; closeTerminal: (session: Term) => Promise<void>; updateBadge: (name: string, status: string) => void; menu: MenuItem[];
   diff?: DiffSummary; diffChanged: () => void;
 }) {
-  const [section, select] = useState<Section>('Terminal');
-  const [session, setSession] = useState('');
+  const [section, setSection] = useState<Section>(() => remembered('section:' + w.ID, sections, 'Terminal'));
+  const select = (next: Section) => {setSection(next);remember('section:' + w.ID, next);};
+  const [session, setShown] = useState('');
+  // Counts the times a terminal is chosen, so choosing the one already shown gives it the keyboard again.
+  const [focusTick, setFocusTick] = useState(0);
+  const setSession = (key: string) => {setShown(key);setFocusTick(n => n + 1);};
   const [repo, setRepo] = useState('community');
   const [gitValue,setGitValue] = useState('');
   const [tags,setTags] = useState(w.TestTags);
@@ -43,7 +53,14 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
   const [serverError,setServerError] = useState(false);
   const [output,setOutput] = useState('');
   const clearers = useRef<Record<string, () => void>>({});
-  const [logKind,setLogKind] = useState<'server' | 'job'>('server');
+  const [logKind,setLogKindState] = useState<'server' | 'job'>(() => remembered('log:' + w.ID, ['server','job'] as const, 'server'));
+  const setLogKind = (kind: 'server' | 'job') => {setLogKindState(kind);remember('log:' + w.ID, kind);};
+  // Terminals that printed while hidden ('output') or whose program ended ('exited'), and names given to tabs.
+  const [activity,setActivity] = useState<Record<string, 'output' | 'exited'>>({});
+  const [names,setNames] = useState<Record<string, string>>({});
+  const stopping = useRef(false); // the server is being stopped or restarted from the app
+  const name = useRef(w.Name);
+  name.current = w.Name;
   const [problem,error] = useState('');
   const [pending,busy] = useState('');
   const [config,setConfig] = useState<string>();
@@ -52,25 +69,31 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
   const [expanded,setExpanded] = useState(false);
   const [split,setSplit] = useState(false);
   useEffect(() => {
+    let wasRunning = false;
+    // The server runs in a shell that outlives it, so its state is read from the shell's foreground command.
     const load = () => void api().ServerStatus(w.ID,'server').then(result => {
+      // Odoo ending on its own (not stopped from the app, nor with Ctrl+C in the window) while the window is
+      // not in front: tell with a desktop notification.
+      if (wasRunning && !result.Running && !stopping.current && !document.hasFocus())
+        void api().Notify(name.current + ': Odoo stopped', 'The Odoo server of this workspace is no longer running.').catch(() => {});
+      if (!result.Running) stopping.current = false;
+      wasRunning = result.Running;
       setStatus(result);
       updateBadge('server',result.Running ? 'Running' : 'Stopped');
     }).catch(() => {});
     load();
-    const timer = window.setInterval(() => {
-      // The server runs in a shell that outlives it, so its state is read from the shell's foreground command.
-      void api().ServerStatus(w.ID,'server').then(result => {
-        setStatus(result);
-        updateBadge('server',result.Running ? 'Running' : 'Stopped');
-      }).catch(() => {});
-    },3000);
+    const timer = window.setInterval(load,3000);
     const off = listen<LogEvent>('log', log => {
       if (log.ID === w.ID && (log.Kind === 'server' || log.Kind === 'job')) {
+        const failed = log.Text.includes('exit status');
         if (log.Exited && log.Kind === 'server') {
           setStatus(undefined);
-          setServerError(log.Text.includes('exit status'));
-          updateBadge('server',log.Text.includes('exit status') ? 'Server error' : 'Stopped');
+          setServerError(failed);
+          updateBadge('server',failed ? 'Server error' : 'Stopped');
         }
+        // A desktop notification when a test or module job ends while the window is not in front.
+        if (log.Exited && log.Kind === 'job' && !document.hasFocus())
+          void api().Notify(name.current + (failed ? ': job failed' : ': job finished'), log.Text).catch(() => {});
       }
     });
     return () => {off();window.clearInterval(timer);};
@@ -95,10 +118,12 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
     <button className={className} disabled={disabled || !!pending} onClick={() => void act(label,fn)}>{label}</button>;
   const server = async (mode: string) => {
     setServerError(false);
+    if (mode !== 'start') stopping.current = true;
     if (mode !== 'stop') {select('Terminal');setSession(w.ID + ':server');}
     if (mode !== 'start') await api().Stop(w.ID,'server');
     if (mode !== 'stop') await api().Start(w.ID,'server','');
     const now = await api().ServerStatus(w.ID,'server');
+    if (mode !== 'stop') stopping.current = false; // started again: a later stop is Odoo's own
     setStatus(now); updateBadge('server',now.Running ? 'Running' : 'Stopped');
   };
   const run = (label: string, fn: () => Promise<unknown>) => () => void act(label, fn);
@@ -110,6 +135,41 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
   const terminalArea = section === 'Terminal' || section === 'Claude';
   const ready = w.Status === 'ready';
   const state: Health = !ready ? 'attention' : status?.Running ? 'running' : serverError ? 'error' : 'stopped';
+  const terminalTabs = [serverTerm, ...terms.filter(t => t.Kind !== 'claude')];
+  const close = (t: Term) => void closeTerminal(t).then(() => {
+    setActivity(old => without(old, t.Key));
+    setNames(old => without(old, t.Key));
+  }).catch(e => error(String(e)));
+  const rename = async (t: Term, label: string) => {
+    const next = await ask({title: 'Rename terminal', input: true, value: names[t.Key] ?? label, placeholder: 'Terminal name', confirm: 'Rename'});
+    if (next !== null) setNames(old => ({...old, [t.Key]: next.trim() || label}));
+  };
+  // Choosing a tab clears its mark of new output (an ended program keeps its mark).
+  useEffect(() => {
+    if (visible && terminalArea && chosen && activity[chosen.Key] === 'output') setActivity(old => without(old, chosen.Key));
+  });
+  // Workspace shortcuts, from any section: Alt+0 to Alt+9 terminal tabs, Alt+C/L/G sections, Ctrl+Shift+T/W
+  // open or close a terminal, Ctrl+Shift+R restart (or start) Odoo, Ctrl+Shift+S start or stop it.
+  useEffect(() => {
+    if (!visible) return;
+    const key = (event: KeyboardEvent) => {
+      const tab = terminalTabs[altDigit(event)];
+      const go = (fn: () => void) => {event.preventDefault();fn();};
+      if (tab) return go(() => {select('Terminal');setSession(tab.Key);});
+      if (event.altKey && !event.ctrlKey && !event.shiftKey && !event.metaKey) {
+        const target = ({KeyC: 'Claude', KeyL: 'Server logs', KeyG: 'Git'} as Record<string, Section>)[event.code];
+        if (target) go(() => select(target));
+        return;
+      }
+      if (!event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey || pending) return;
+      if (event.code === 'KeyT') go(() => void act('Opening terminal',() => launch('workspace')));
+      else if (event.code === 'KeyW' && section === 'Terminal' && chosen && chosen.Key !== serverTerm.Key) go(() => close(chosen));
+      else if (event.code === 'KeyR' && ready) go(() => void act(status?.Running ? 'Restarting' : 'Starting',() => server(status?.Running ? 'restart' : 'start')));
+      else if (event.code === 'KeyS' && ready) go(() => void act(status?.Running ? 'Stopping' : 'Starting',() => server(status?.Running ? 'stop' : 'start')));
+    };
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  });
   const toolsMenu: MenuItem[] = [
     { label: 'Open in editor', icon: 'external', run: run('Open editor', () => api().OpenResource(w.ID,'editor')) },
     { label: 'Open folder', icon: 'folder', run: run('Open folder', () => api().OpenResource(w.ID,'folder')) },
@@ -167,19 +227,25 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
         <span className="status running"><i/>Claude · {claude.Conversation.slice(0,8)}</span>
         <span className="grow"/>
         <button className="ghost" onClick={() => setExpanded(!expanded)}>{expanded ? 'Exit full screen' : 'Full screen'}</button>
-        <button className="ghost" onClick={() => void closeTerminal(claude).catch(e => error(String(e)))}><Icon name="close" size={14}/>End conversation</button>
+        <button className="ghost" onClick={() => close(claude)}><Icon name="close" size={14}/>End conversation</button>
       </div>}
       {section === 'Terminal' && <div className="row wrap terminalTabs">
-        {matching.map((t,i) => <div className={'terminalTab' + (chosen?.Key === t.Key ? ' on' : '')} key={t.Key}>{t === serverTerm
-          ? <button onClick={() => setSession(t.Key)}><span className={'status ' + state}><i/></span>Odoo server</button>
-          : <><button onClick={() => setSession(t.Key)}>{t.Kind} {i}</button><button aria-label="Close terminal" onClick={() => void closeTerminal(t).catch(e => error(String(e)))}><Icon name="close" size={12}/></button></>}</div>)}
+        {matching.map((t,i) => <div className={'terminalTab' + (chosen?.Key === t.Key ? ' on' : '') + (activity[t.Key] ? ' ' + activity[t.Key] : '')} key={t.Key}
+          onAuxClick={e => { if (e.button === 1 && t !== serverTerm) { e.preventDefault(); close(t); } }}>{t === serverTerm
+          ? <button title="Alt+0" onClick={() => setSession(t.Key)}><span className={'status ' + state}><i/></span>Odoo server</button>
+          : <><button title={(i <= 9 ? 'Alt+' + i + ' · ' : '') + 'double-click to rename, middle-click to close' + (activity[t.Key] === 'exited' ? ' · ended' : activity[t.Key] ? ' · new output' : '')}
+              onClick={() => setSession(t.Key)} onDoubleClick={() => void rename(t, t.Kind)}>{activity[t.Key] && <i className="activity" aria-label={activity[t.Key] === 'exited' ? 'ended' : 'new output'}/>}{names[t.Key] ?? t.Kind} {i}</button>
+            <button aria-label="Close terminal" title="Close (Ctrl+Shift+W)" onClick={() => close(t)}><Icon name="close" size={12}/></button></>}</div>)}
         <span className="grow"/>
         {matching.length > 1 && <button className="ghost" onClick={() => setSplit(!split)}>{split ? 'Single view' : 'Split view'}</button>}
         <button className="ghost" onClick={() => setExpanded(!expanded)}>{expanded ? 'Exit full screen' : 'Full screen'}</button>
       </div>}
       <div hidden={!terminalArea} className={splitWith ? 'split terminalGroup' : 'terminalGroup'}>
-        <TerminalPanel item={serverTerm} history={() => api().Log(w.ID,'server',false)} visible={visible && section === 'Terminal' && (chosen?.Key === serverTerm.Key || splitWith?.Key === serverTerm.Key)}/>
-        {terms.map(t => <TerminalPanel key={t.Key} item={t} search={t.Kind !== 'claude'} visible={visible && terminalArea && (chosen?.Key === t.Key || splitWith?.Key === t.Key)}/>)}
+        <TerminalPanel item={serverTerm} history={() => api().Log(w.ID,'server',false)} visible={visible && section === 'Terminal' && (chosen?.Key === serverTerm.Key || splitWith?.Key === serverTerm.Key)}
+          focused={section === 'Terminal' && chosen?.Key === serverTerm.Key} focusTick={focusTick}/>
+        {terms.map(t => <TerminalPanel key={t.Key} item={t} search={t.Kind !== 'claude'} visible={visible && terminalArea && (chosen?.Key === t.Key || splitWith?.Key === t.Key)}
+          focused={terminalArea && chosen?.Key === t.Key} focusTick={focusTick}
+          activity={kind => setActivity(old => old[t.Key] === kind || old[t.Key] === 'exited' ? old : {...old, [t.Key]: kind})}/>)}
       </div>
       {section === 'Server logs' && <div className="row wrap">
         <Segmented label="Output" value={logKind} options={[['server','Odoo server'],['job','Tests and module jobs']]} change={setLogKind}/>
@@ -249,7 +315,11 @@ function App() {
   const [state,setState] = useState<State>();
   const [active,setActive] = useState('');
   const [modal,setModal] = useState<'create' | 'templates' | 'update'>();
-  const update = useUpdate();
+  const { update, check: checkUpdate } = useUpdate();
+  const searchBox = useRef<HTMLInputElement>(null);
+  // Sidebar drag and drop: the workspace dragged, and where it would land.
+  const [dragged,setDragged] = useState<string>();
+  const [dropAt,setDropAt] = useState<{ id: string; after: boolean }>();
   const version = useVersion();
   const [settingsOpen,showSettings] = useState(false);
   const [seed,setSeed] = useState<Partial<Workspace>>();
@@ -320,6 +390,26 @@ function App() {
   };
   const tabs = (state?.Workspaces ?? []).filter(w => w.Open && !w.Archived).sort((a,b) => Number(b.Pinned)-Number(a.Pinned) || a.Position-b.Position);
   const current = tabs.find(w => w.ID === active);
+  // Ctrl+Tab and Ctrl+Shift+Tab: next and previous open workspace. Ctrl+K (outside terminals, where it is
+  // bash's kill-line) and Ctrl+Shift+K: find a workspace.
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (!e.ctrlKey || e.altKey || e.metaKey) return;
+      if (e.code === 'Tab' && tabs.length) {
+        e.preventDefault();
+        const index = tabs.findIndex(w => w.ID === active);
+        const next = tabs[(index + (e.shiftKey ? -1 : 1) + tabs.length) % tabs.length];
+        showSettings(false);
+        void attempt(() => tab(next.ID,'open'));
+      } else if (e.code === 'KeyK' && (e.shiftKey || !(e.target as Element | null)?.closest?.('.xterm'))) {
+        e.preventDefault();
+        searchBox.current?.focus();
+        searchBox.current?.select();
+      }
+    };
+    window.addEventListener('keydown',key);
+    return () => window.removeEventListener('keydown',key);
+  });
   const move = async (direction: number) => {
     const index = tabs.findIndex(w => w.ID === active);
     const next = index + direction;
@@ -330,12 +420,22 @@ function App() {
   const openCreate = (w?: Partial<Workspace>) => {setSeed(w);setModal('create');};
   const select = (w: Workspace) => {showSettings(false);void attempt(() => tab(w.ID,'open'));};
   const matches = (state?.Workspaces ?? []).filter(w => (w.Name + ' ' + w.Branch + ' ' + w.Task).toLowerCase().includes(search.toLowerCase()));
+  const byPosition = (list: Workspace[]) => list.slice().sort((a,b) => Number(b.Pinned)-Number(a.Pinned) || a.Position-b.Position);
   const groups: [string, Workspace[]][] = [
-    ['Needs attention', matches.filter(w => w.Status !== 'ready' && !w.Archived)],
+    ['Needs attention', byPosition(matches.filter(w => w.Status !== 'ready' && !w.Archived))],
     ['Open', tabs.filter(w => w.Status === 'ready' && matches.includes(w))],
-    ['Other workspaces', matches.filter(w => w.Status === 'ready' && !w.Open && !w.Archived)],
-    ['Archived', matches.filter(w => w.Archived)],
+    ['Other workspaces', byPosition(matches.filter(w => w.Status === 'ready' && !w.Open && !w.Archived))],
+    ['Archived', byPosition(matches.filter(w => w.Archived))],
   ];
+  // A workspace dropped in its own group takes the place shown, and the group's order is saved.
+  const drop = (list: Workspace[], target: string, after: boolean) => {
+    const moving = dragged;
+    setDragged(undefined);setDropAt(undefined);
+    if (!moving || moving === target || !list.some(w => w.ID === moving)) return;
+    const ids = list.map(w => w.ID).filter(id => id !== moving);
+    ids.splice(ids.indexOf(target) + (after ? 1 : 0), 0, moving);
+    void attempt(async () => {await api().Reorder(ids);await refresh();});
+  };
   const workspaceMenu = (w: Workspace): MenuItem[] => [
     { label: 'Rename…', run: () => void attempt(async () => {const name = await ask({title: 'Rename workspace', input: true, value: w.Name, placeholder: 'Workspace name', confirm: 'Rename'});if (name && name !== w.Name) await tab(w.ID,'rename',name);}) },
     { label: w.Pinned ? 'Unpin' : 'Pin to top', icon: 'pin', run: () => void attempt(() => tab(w.ID,'pin')) },
@@ -350,9 +450,19 @@ function App() {
   ];
   return <div className="app">
     <aside className="sidebar">
-      <div className="brand"><Mark/><div><strong>Workspaces</strong><small>Odoo Workspace Manager{version && ' · ' + version}</small></div></div>
+      <div className="brand"><Mark/><div><strong>Workspaces</strong><small>Odoo Workspace Manager{version && <> · <button className="linkButton" title="Check for updates" onClick={() => void attempt(async () => {
+        const result = await checkUpdate();
+        if (result.Available) setModal('update');
+        else {setProgress('You have the latest version (' + result.Current + ')');window.setTimeout(() => setProgress(''), 3000);}
+      })}>{version}</button></>}</small></div></div>
       <div className="row searchRow">
-        <label className="search"><Icon name="search"/><input aria-label="Search workspaces" placeholder="Find a workspace" value={search} onChange={e => setSearch(e.target.value)}/></label>
+        <label className="search"><Icon name="search"/><input ref={searchBox} aria-label="Search workspaces" placeholder="Find a workspace (Ctrl+K)" value={search} onChange={e => setSearch(e.target.value)}
+          onKeyDown={e => {
+            // Enter opens the first workspace found; Escape clears the search.
+            const first = groups.flatMap(([,list]) => list)[0];
+            if (e.key === 'Enter' && first) {select(first);setSearch('');e.currentTarget.blur();}
+            if (e.key === 'Escape') {setSearch('');e.currentTarget.blur();}
+          }}/></label>
         <button className="primary square" disabled={!state} aria-label="New workspace" title="New workspace (Ctrl+Shift+N)" onClick={() => openCreate()}><Icon name="plus"/></button>
       </div>
       <nav className="workspaceList" aria-label="Workspaces">
@@ -360,7 +470,20 @@ function App() {
           <h3 className="row spread"><span>{title}</span><span>{list.length}</span></h3>
           {list.map(w => {
             const h = health(w,badges[w.ID]);
-            return <div className={'item' + (w.ID === current?.ID && !settingsOpen ? ' on' : '')} key={w.ID}>
+            const sameGroup = !!dragged && list.some(x => x.ID === dragged);
+            return <div className={'item' + (w.ID === current?.ID && !settingsOpen ? ' on' : '') + (dragged === w.ID ? ' dragging' : '')
+              + (dropAt?.id === w.ID && sameGroup && dragged !== w.ID ? (dropAt.after ? ' dropAfter' : ' dropBefore') : '')} key={w.ID}
+              draggable title="Drag to reorder"
+              onDragStart={e => {setDragged(w.ID);e.dataTransfer.effectAllowed = 'move';e.dataTransfer.setData('text/plain', w.Name);}}
+              onDragEnd={() => {setDragged(undefined);setDropAt(undefined);}}
+              onDragOver={e => {
+                if (!sameGroup) return;
+                e.preventDefault();
+                const box = e.currentTarget.getBoundingClientRect();
+                const after = e.clientY > box.top + box.height / 2;
+                if (dropAt?.id !== w.ID || dropAt.after !== after) setDropAt({id: w.ID, after});
+              }}
+              onDrop={e => {e.preventDefault();drop(list, w.ID, dropAt?.id === w.ID ? dropAt.after : false);}}>
               <button className="itemMain" onClick={() => select(w)}>
                 <span className="itemName">{w.Pinned && <Icon name="pin" size={12}/>}{w.Name}</span>
                 <span className="itemMeta"><span className="truncate">{w.Task ? w.Task + ' · ' : ''}{w.Base}{diffs[w.ID]?.Files ? ' · ' : ''}<Diff d={diffs[w.ID]}/></span><span className={'status ' + h}><i/>{healthText[h]}</span></span>

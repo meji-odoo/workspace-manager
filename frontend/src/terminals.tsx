@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
+import { WebLinksAddon } from '@xterm/addon-web-links';
 import '@xterm/xterm/css/xterm.css';
 import { api, listen, type TerminalEvent, type Term } from './api';
 
@@ -30,14 +31,44 @@ export function terminalEvents() {
     }
   });
 }
+/** Alt+0 to Alt+9, read from the key's position so it works on any keyboard layout; -1 for other keys. */
+export function altDigit(event: KeyboardEvent) {
+  if (event.type !== 'keydown' || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return -1;
+  const match = /^(?:Digit|Numpad)([0-9])$/.exec(event.code);
+  return match ? Number(match[1]) : -1;
+}
+/**
+ * Keys the app handles even while a terminal has the keyboard, so they never reach the shell: Alt+digit
+ * (terminal tabs), Alt+C/L/G (Claude, Server logs, Git), Ctrl+Tab (workspaces), Ctrl+Shift+K (find a
+ * workspace), Ctrl+Shift+T/W (open or close a terminal), Ctrl+Shift+R/S (restart, start or stop Odoo),
+ * Ctrl+Shift+N (new workspace) and Ctrl+, (Settings). Ctrl+K alone stays bash's kill-line in terminals.
+ */
+export function appShortcut(event: KeyboardEvent) {
+  if (event.type !== 'keydown' || event.metaKey) return false;
+  if (altDigit(event) >= 0) return true;
+  if (event.altKey && !event.ctrlKey && !event.shiftKey) return ['KeyC', 'KeyL', 'KeyG'].includes(event.code);
+  if (!event.ctrlKey || event.altKey) return false;
+  if (event.code === 'Tab' || (event.code === 'Comma' && !event.shiftKey)) return true;
+  return event.shiftKey && ['KeyK', 'KeyT', 'KeyW', 'KeyR', 'KeyS', 'KeyN'].includes(event.code);
+}
 /**
  * history: earlier output (for the Odoo server, its log file) written before live output.
  * clearRef: receives a function that wipes the screen.
+ * focused: the terminal takes the keyboard whenever this becomes true, or focusTick changes while it is,
+ * so typing needs no click first.
+ * activity: called with 'output' when the terminal prints while hidden, and 'exited' when its program ends.
  */
-export function TerminalPanel({ item, visible, history, clearRef, search: showSearch = true }: {
-  item: Term; visible: boolean; history?: () => Promise<string>; clearRef?: (clear: () => void) => void; search?: boolean;
+export function TerminalPanel({ item, visible, focused = false, focusTick = 0, history, clearRef, activity, search: showSearch = true }: {
+  item: Term; visible: boolean; focused?: boolean; focusTick?: number; history?: () => Promise<string>; clearRef?: (clear: () => void) => void;
+  activity?: (kind: 'output' | 'exited') => void; search?: boolean;
 }) {
+  // Read by the output handler, which lives as long as the terminal.
+  const shown = useRef(visible);
+  shown.current = visible;
+  const notify = useRef(activity);
+  notify.current = activity;
   const el = useRef<HTMLDivElement>(null);
+  const terminal = useRef<Terminal | null>(null);
   const fit = useRef<FitAddon | null>(null);
   const search = useRef<SearchAddon | null>(null);
   const [query, setQuery] = useState('');
@@ -50,10 +81,15 @@ export function TerminalPanel({ item, visible, history, clearRef, search: showSe
     search.current = finder;
     term.loadAddon(fitter);
     term.loadAddon(finder);
+    // Ctrl+click opens a link (localhost, Runbot, GitHub, …) in the browser; a plain click still selects text.
+    term.loadAddon(new WebLinksAddon((event, uri) => { if (event.ctrlKey) window.runtime.BrowserOpenURL(uri); }));
     term.open(el.current);
+    terminal.current = term;
     const write = (event: TerminalEvent) => {
       if (event.Data) term.write(Uint8Array.from(atob(event.Data), c => c.charCodeAt(0)));
       if (event.Exited) term.writeln('\r\n[Session ended]');
+      if (event.Exited) notify.current?.('exited');
+      else if (event.Data && !shown.current) notify.current?.('output');
     };
     // Live output that arrives while the history loads waits behind it.
     let pending: TerminalEvent[] | null = history ? [] : null;
@@ -74,6 +110,8 @@ export function TerminalPanel({ item, visible, history, clearRef, search: showSe
     const zoom = (size: number) => { term.options.fontSize = size; if (el.current?.clientWidth) fitter.fit(); };
     fontListeners.add(zoom);
     term.attachCustomKeyEventHandler(event => {
+      // Handled by the window (the event still bubbles there); the shell must not receive it too.
+      if (appShortcut(event)) return false;
       if (event.type === 'keydown' && event.ctrlKey && !event.shiftKey && !event.altKey) {
         if (event.key === '=' || event.key === '+') { setFontSize(fontSize + 1); return false; }
         if (event.key === '-') { setFontSize(fontSize - 1); return false; }
@@ -88,9 +126,11 @@ export function TerminalPanel({ item, visible, history, clearRef, search: showSe
     });
     const observer = new ResizeObserver(() => { if (el.current?.clientWidth) fitter.fit(); });
     observer.observe(el.current);
-    return () => { fontListeners.delete(zoom); subscribers.get(item.Key)?.delete(feed); observer.disconnect(); term.dispose(); };
+    return () => { terminal.current = null; fontListeners.delete(zoom); subscribers.get(item.Key)?.delete(feed); observer.disconnect(); term.dispose(); };
   }, [item.Key]);
   useEffect(() => { if (visible) requestAnimationFrame(() => fit.current?.fit()); }, [visible]);
+  // After the panel is shown (hidden elements cannot take focus).
+  useEffect(() => { if (visible && focused) requestAnimationFrame(() => terminal.current?.focus()); }, [visible, focused, focusTick]);
   return <div hidden={!visible} className="terminalPanel">
     {showSearch && <form className="row" onSubmit={e => { e.preventDefault(); if (query) search.current?.findNext(query); }}>
       <input placeholder="Find in scrollback" value={query} onChange={e => setQuery(e.target.value)} /><button>Find</button>
