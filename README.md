@@ -105,10 +105,10 @@ make build
 | `make desktop` | Register the launcher and icon for your user, so GNOME shows the app's icon when it runs from `build/bin` |
 | `make test` | Go race tests and Vitest |
 | `make lint` | gofmt, go vet, ESLint and TypeScript |
-| `make package VERSION=0.4.0` | Build the Debian package |
+| `make package VERSION=0.5.0` | Build the Debian package |
 | `make install` / `make uninstall` | Install or remove the package with apt |
 
-Set `OWM_TEST_INITDB=/usr/lib/postgresql/16/bin/initdb` to also run the PostgreSQL tests against a temporary cluster. CI runs lint, tests and packaging on every push; pushing a tag such as `v0.4.0` publishes a release with the `.deb` and its checksum.
+Set `OWM_TEST_INITDB=/usr/lib/postgresql/16/bin/initdb` to also run the PostgreSQL tests against a temporary cluster. CI runs lint, tests and packaging on every push; pushing a tag such as `v0.5.0` publishes a release with the `.deb` and its checksum.
 
 ## Troubleshooting
 

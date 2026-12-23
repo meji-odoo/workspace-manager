@@ -16,7 +16,7 @@ export type Settings = {
 export type State = { Active: string; Settings: Settings; Workspaces: Workspace[]; Templates: Workspace[] };
 export type BranchInfo = { Name: string; Exists: boolean; CheckedOut: string };
 export type RepoDiff = { Name: string; Files: number; Added: number; Removed: number; Untracked: number; Commits: number };
-export type DiffSummary = { Files: number; Added: number; Removed: number; Untracked: number; Commits: number; Repos: RepoDiff[] | null };
+export type DiffSummary = { Files: number; Added: number; Removed: number; Untracked: number; Commits: number; Repos: RepoDiff[] | null; BranchChanged?: boolean };
 export type Term = { Key: string; Kind: string; Conversation: string };
 export type TerminalEvent = { Key: string; Data: string | null; Exited: boolean };
 export type LogEvent = { ID: string; Kind: string; Text: string; Exited: boolean };
@@ -56,6 +56,7 @@ type API = {
   RunbotBatch(id: string, batch: string): Promise<Report>;
   RunbotBatches(id: string): Promise<RecordData[] | null>;
   DiffStats(id: string): Promise<DiffSummary>;
+  FetchBase(id: string): Promise<string>;
   Database(id: string, action: string, path: string, confirm: string): Promise<string>;
   Ports(id: string, http: number, gevent: number): Promise<void>;
   Version(): Promise<string>;
