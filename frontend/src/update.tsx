@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, restartApp, type Update } from './api';
 import { Dialog } from './forms';
 import { Icon } from './icons';
 
-const checkEvery = 6 * 60 * 60 * 1000;
+const checkEvery = 60 * 60 * 1000;
+const checkOnFocusAfter = 10 * 60 * 1000;
 
 /** The version of this build, shown in the sidebar. */
 export function useVersion() {
@@ -12,17 +13,29 @@ export function useVersion() {
   return version === 'dev' ? 'development build' : version && 'v' + version;
 }
 
-/** The latest release, checked when the app starts and every few hours; undefined until known or when offline. */
+/**
+ * The latest release, checked when the app starts, every hour, and when the window comes to the front
+ * (at most every ten minutes); undefined until known or when offline. check() asks now.
+ */
 export function useUpdate() {
   const [update, setUpdate] = useState<Update>();
+  const last = useRef(0);
+  const check = useCallback(async () => {
+    last.current = Date.now();
+    const result = await api().CheckUpdate();
+    setUpdate(result);
+    return result;
+  }, []);
   useEffect(() => {
     if (!window.go) return;
-    const check = () => void api().CheckUpdate().then(setUpdate).catch(() => {});
-    check();
-    const timer = window.setInterval(check, checkEvery);
-    return () => window.clearInterval(timer);
-  }, []);
-  return update;
+    const quiet = () => void check().catch(() => {});
+    const focus = () => { if (Date.now() - last.current > checkOnFocusAfter) quiet(); };
+    quiet();
+    const timer = window.setInterval(quiet, checkEvery);
+    window.addEventListener('focus', focus);
+    return () => { window.clearInterval(timer); window.removeEventListener('focus', focus); };
+  }, [check]);
+  return { update, check };
 }
 
 export function UpdateDialog({ update, close }: { update: Update; close: () => void }) {

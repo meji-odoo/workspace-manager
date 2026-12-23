@@ -57,6 +57,7 @@ type API = {
   RunbotBatches(id: string): Promise<RecordData[] | null>;
   DiffStats(id: string): Promise<DiffSummary>;
   FetchBase(id: string): Promise<string>;
+  Notify(title: string, body: string): Promise<void>;
   Database(id: string, action: string, path: string, confirm: string): Promise<string>;
   Ports(id: string, http: number, gevent: number): Promise<void>;
   Version(): Promise<string>;

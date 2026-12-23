@@ -5,12 +5,13 @@
       <stop offset="1" stop-color="#F2B124"/>
     </linearGradient>
   </defs>
-  <!-- Hard drop shadow and key edge, as on the app's primary buttons. -->
   <rect x="26" y="34" width="208" height="208" rx="44" fill="#16171D" opacity=".35"/>
   <rect x="18" y="18" width="208" height="208" rx="44" fill="#8A5E0A"/>
   <rect x="18" y="14" width="208" height="200" rx="44" fill="url(#face)"/>
   <rect x="30" y="22" width="184" height="10" rx="5" fill="#FFFFFF" opacity=".35"/>
-  <!-- The Odoo "o" ring, and a terminal cursor for the workspaces' shells. -->
-  <circle cx="108" cy="112" r="46" fill="none" stroke="#2B1D00" stroke-width="24"/>
-  <rect x="160" y="160" width="40" height="18" rx="5" fill="#2B1D00"/>
+  <!-- A git graph whose two commits are Odoo rings: workspaces branching off Odoo. -->
+  <path d="M82 102 V196" fill="none" stroke="#2B1D00" stroke-width="14" stroke-linecap="round"/>
+  <path d="M82 120 C82 150 164 118 164 148" fill="none" stroke="#2B1D00" stroke-width="14" stroke-linecap="round"/>
+  <circle cx="82" cy="76" r="28" fill="none" stroke="#2B1D00" stroke-width="18"/>
+  <circle cx="164" cy="168" r="28" fill="#714B67" stroke="#2B1D00" stroke-width="18"/>
 </svg>
