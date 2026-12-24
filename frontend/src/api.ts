@@ -10,7 +10,7 @@ export type Workspace = {
 export type Settings = {
   Community: string; Enterprise: string; Upgrade: string; UpgradeUtil: string; Root: string; Python: string; Shell: string;
   Claude: string; Editor: string; Browser: string; Base: string; Remote: string; PushRemote: string;
-  DBHost: string; DBPort: string; DBUser: string; Theme: string; HTTPStart: number; GeventStart: number; TextSize: number;
+  DBHost: string; DBPort: string; DBUser: string; Theme: string; Modules: string; HTTPStart: number; GeventStart: number; TextSize: number;
   ClaudeArgs: string[]; OdooArgs: string[];
 };
 export type State = { Active: string; Settings: Settings; Workspaces: Workspace[]; Templates: Workspace[] };
@@ -24,6 +24,7 @@ export type Status = { Running: boolean; PID: number; Started: string; HTTP?: nu
 export type RecordData = { id?: number; description?: string; display_name?: string; name?: string; state?: string; result?: string; global_state?: string; global_result?: string; logs?: { canonical_tag?: string; message?: string; level?: string; known_error?: { id?: number } }[]; contents?: { canonical_tag?: string; content?: string }[]; children?: RecordData[]; slots?: Slot[]; commits?: { repo: string; sha: string }[]; create_date?: string; build_time?: number; config?: string };
 export type Slot = { build?: RecordData | false; trigger?: { id: number; name: string; purpose?: string }; skipped?: boolean; manual?: boolean };
 export type Report = { URL: string; ID: string; Kind: string; Refreshed: string; CommitVerification: string; Record: RecordData; Parent?: RecordData; RelatedBuild?: RecordData };
+export type Usage = { ID: string; Folder: number; Database: number };
 export type Update = { Current: string; Latest: string; Available: boolean; Installable: boolean; URL: string; Notes: string; Published: string };
 
 type API = {
@@ -49,6 +50,8 @@ type API = {
   TerminalClose(key: string): Promise<void>;
   Git(id: string, name: string, action: string, value: string): Promise<string>;
   OpenResource(id: string, kind: string): Promise<void>;
+  OpenOdoo(id: string, debug: string): Promise<string>;
+  DiskUsage(): Promise<Usage[] | null>;
   Link(id: string, pr: string, runbot: string, tags: string): Promise<void>;
   PullRequest(url: string): Promise<{ title: string; body: string; headRefName: string; baseRefName: string; headRefOid: string; state: string; reviewDecision: string; statusCheckRollup: unknown; comments: unknown; reviews: unknown }>;
   Runbot(url: string, head: string): Promise<Report>;

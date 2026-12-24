@@ -96,6 +96,22 @@ func validateExtra(args []string) error {
 
 var moduleName = regexp.MustCompile(`^[a-zA-Z0-9_]+$`)
 
+// cleanModules trims a comma-separated module list and rejects names Odoo could not install.
+func cleanModules(list string) (string, error) {
+	modules := []string{}
+	for _, module := range strings.Split(list, ",") {
+		module = strings.TrimSpace(module)
+		if module == "" {
+			continue
+		}
+		if !moduleName.MatchString(module) {
+			return "", fmt.Errorf("invalid module name: %q", module)
+		}
+		modules = append(modules, module)
+	}
+	return strings.Join(modules, ","), nil
+}
+
 // demoFlag follows Odoo's defaults: up to saas-18.2 demo data is installed unless --without-demo is given;
 // from saas-18.3 (so 19.0 and master) it is skipped unless --with-demo is given.
 func demoFlag(base string, demo bool) string {

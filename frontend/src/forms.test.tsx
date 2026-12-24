@@ -7,7 +7,7 @@ import type { Settings, State } from './api';
 const settings: Settings = {
   Community:'/src/community', Enterprise:'/src/enterprise', Upgrade:'', UpgradeUtil:'', Root:'/work',
   Python:'/env/bin/python', Shell:'/bin/bash', Claude:'/bin/wrapper', Editor:'/bin/editor', Browser:'',
-  Base:'19.0', Remote:'', PushRemote:'', DBHost:'', DBPort:'', DBUser:'', Theme:'dark',
+  Base:'19.0', Remote:'', PushRemote:'', DBHost:'', DBPort:'', DBUser:'', Theme:'dark', Modules:'',
   HTTPStart:8069, GeventStart:8072, TextSize:16, ClaudeArgs:[], OdooArgs:[],
 };
 const state: State = { Active:'', Settings:settings, Workspaces:[], Templates:[] };
@@ -69,4 +69,13 @@ it('saves theme and arguments and confirms the save', async () => {
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it('prefills the modules to install from Settings', async () => {
+  const create = vi.fn().mockResolvedValue(undefined);
+  render(<CreateForm state={{...state, Settings:{...settings, Modules:'point_of_sale'}}} close={() => {}} onCreate={create}/>);
+  expect(screen.getByLabelText('Modules to install')).toHaveProperty('value', 'point_of_sale');
+  fireEvent.change(screen.getByLabelText('Task name'), { target: { value:'POS refund' } });
+  fireEvent.click(screen.getByRole('button',{ name:'Create workspace' }));
+  await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({Modules:'point_of_sale'})));
 });

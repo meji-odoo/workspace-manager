@@ -369,3 +369,26 @@ code { font: 0.8571rem/1.2857rem var(--font-mono); padding: 1px 5px; border-radi
 /* ---------- Claude ---------- */
 .claudeBar { min-height: 32px; }
 .claudeStart { display: grid; justify-items: center; gap: 14px; }
+
+/* Open Odoo and its debug menu, side by side. */
+.openOdoo { display: flex; align-items: center; gap: 2px; }
+.openOdoo .iconButton { width: 28px; }
+
+/* Command palette (Ctrl+P): near the top, like an editor's. */
+.paletteOverlay { place-items: start center; padding-top: 12vh; }
+.palette { width: min(640px, 100%); display: grid; background: var(--bg); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow-float); overflow: hidden; }
+.palette input { border: 0; border-bottom: 1px solid var(--border); border-radius: 0; padding: 14px 16px; font-size: 1.0714rem; outline: none; background: transparent; }
+.palette ul { list-style: none; margin: 0; padding: 6px; max-height: min(420px, 60vh); overflow-y: auto; }
+.palette li { display: flex; align-items: center; gap: 12px; min-height: 36px; padding: 0 10px; border-radius: 6px; cursor: pointer; }
+.palette li.on { background: var(--hover); }
+.palette li.muted { cursor: default; }
+.palette kbd { margin-left: 0; }
+.paletteGroup { flex: none; width: 9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 0.8571rem; }
+
+/* Disk usage table. */
+.usage { width: 100%; border-collapse: collapse; }
+.usage th, .usage td { padding: 8px 10px; text-align: right; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.usage th:first-child, .usage td:first-child { text-align: left; white-space: normal; }
+.usage th { color: var(--muted); font-weight: 500; }
+.usageTotal td { font-weight: 600; }
+.scroll { overflow-x: auto; }
