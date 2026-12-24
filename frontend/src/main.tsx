@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { api, copy, lines, listen, type DiffSummary, type LogEvent, type State, type Status, type Term, type Workspace } from './api';
 import { AskHost, CreateForm, Dialog, Field, Menu, Segmented, SettingsPage, ask, confirmAction, textSizeOf, themeOf, type MenuItem } from './forms';
 import { Icon, Mark } from './icons';
+import { DiskUsageDialog, Palette, type Command } from './palette';
 import { Runbot } from './runbot';
 import { TerminalPanel, altDigit, terminalEvents } from './terminals';
 import { UpdateDialog, useUpdate, useVersion } from './update';
@@ -32,10 +33,12 @@ const healthText: Record<Health, string> = { running: 'Running', error: 'Server 
 const health = (w: Workspace, badges?: Record<string, string>): Health =>
   w.Status !== 'ready' ? 'attention' : badges?.server === 'Running' ? 'running' : badges?.server === 'Server error' ? 'error' : 'stopped';
 
-function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTerminal, updateBadge, menu, diff, diffChanged }: {
+const debugModes: [string, string][] = [['1', 'debug mode'], ['assets', 'debug mode with assets'], ['tests', 'debug mode with tests']];
+
+function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTerminal, updateBadge, menu, diff, diffChanged, register }: {
   w: Workspace; visible: boolean; changed: () => Promise<void>; startTerminal: (id: string, kind: string, target?: string, prompt?: string) => Promise<Term>;
   terms: Term[]; closeTerminal: (session: Term) => Promise<void>; updateBadge: (name: string, status: string) => void; menu: MenuItem[];
-  diff?: DiffSummary; diffChanged: () => void;
+  diff?: DiffSummary; diffChanged: () => void; register: (commands: Command[]) => void;
 }) {
   const [section, setSection] = useState<Section>(() => remembered('section:' + w.ID, sections, 'Terminal'));
   const select = (next: Section) => {setSection(next);remember('section:' + w.ID, next);};
@@ -43,6 +46,13 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
   // Counts the times a terminal is chosen, so choosing the one already shown gives it the keyboard again.
   const [focusTick, setFocusTick] = useState(0);
   const setSession = (key: string) => {setShown(key);setFocusTick(n => n + 1);};
+  // The command palette, once closed, gives the keyboard back to the terminal shown.
+  useEffect(() => {
+    if (!visible) return;
+    const refocus = () => setFocusTick(n => n + 1);
+    window.addEventListener('owm:refocus', refocus);
+    return () => window.removeEventListener('owm:refocus', refocus);
+  }, [visible]);
   const [repo, setRepo] = useState('community');
   const [gitValue,setGitValue] = useState('');
   const [tags,setTags] = useState(w.TestTags);
@@ -127,6 +137,8 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
     setStatus(now); updateBadge('server',now.Running ? 'Running' : 'Stopped');
   };
   const run = (label: string, fn: () => Promise<unknown>) => () => void act(label, fn);
+  // Logged in as admin; the text returned says when only the login page could be opened.
+  const openOdoo = (debug = '') => void act(debug ? 'Opening Odoo in debug mode' : 'Opening Odoo', () => api().OpenOdoo(w.ID, debug));
   const serverTerm: Term = {Key: w.ID + ':server', Kind: 'server', Conversation: ''};
   // The Odoo server is always the first tab of Terminal, so Start Odoo can show it and breakpoints can be answered there.
   const matching = section === 'Claude' ? terms.filter(t => t.Kind === 'claude') : [serverTerm, ...terms.filter(t => t.Kind !== 'claude')];
@@ -181,13 +193,35 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
     'separator',
     ...menu,
   ];
+  const hasTask = /^#?[1-9][0-9]*$/.test(w.Task.trim());
+  const commands: Command[] = [
+    ...(ready ? [
+      { label: 'Open Odoo', run: () => openOdoo() },
+      ...debugModes.map(([mode, text]) => ({ label: 'Open Odoo in ' + text, run: () => openOdoo(mode) })),
+      status?.Running
+        ? { label: 'Restart Odoo', keys: 'Ctrl+Shift+R', run: run('Restarting', () => server('restart')) }
+        : { label: 'Start Odoo', keys: 'Ctrl+Shift+S', run: run('Starting', () => server('start')) },
+      ...(status?.Running ? [{ label: 'Stop Odoo', keys: 'Ctrl+Shift+S', run: run('Stopping', () => server('stop')) }] : []),
+    ] : []),
+    ...(hasTask ? [{ label: 'Open task ' + w.Task + ' on odoo.com', run: run('Opening the task', () => api().OpenResource(w.ID, 'task')) }] : []),
+    { label: 'New terminal', keys: 'Ctrl+Shift+T', run: run('Opening terminal', () => launch('workspace')) },
+    ...sections.map(item => ({ label: 'Show ' + item, keys: ({Claude: 'Alt+C', 'Server logs': 'Alt+L', Git: 'Alt+G'} as Record<string, string>)[item], run: () => select(item) })),
+    { label: 'Fetch base branches', run: () => {select('Git');void act('Fetch base branches', async () => {const result = await api().FetchBase(w.ID);diffChanged();return result;});} },
+    ...(w.TestTags ? [{ label: 'Run tests ' + w.TestTags, run: () => void act('Run tests', async () => {await api().Start(w.ID,'test',w.TestTags);setLogKind('job');select('Server logs');}) }] : []),
+    ...toolsMenu.flatMap(item => item === 'separator' || item.disabled ? [] : [{ label: item.label.replace(/…$/, ''), run: item.run }]),
+  ].map(c => ({ ...c, group: w.Name }));
+  useEffect(() => { if (visible) register(commands); });
   return <article className="workspace" hidden={!visible}>
     <header className="workspaceHeading">
       <div className="topline">
         <div className="crumb">{w.Task ? <>Task <strong>{w.Task}</strong> · </> : null}Odoo <strong>{w.Base}</strong>{diff && <> · <Diff d={diff} full/></>}
           <button className="iconButton small" aria-label="Copy branch name" title="Copy branch name" onClick={() => void copy(w.Branch)}><Icon name="copy" size={14}/></button></div>
         <div className="row">
-          <button disabled={!ready || !!pending} onClick={() => void act('Opening Odoo',() => api().OpenResource(w.ID,'odoo'))}><Icon name="external"/>Open Odoo</button>
+          {hasTask && <button title={'Open task ' + w.Task + ' on odoo.com'} onClick={() => void act('Opening the task',() => api().OpenResource(w.ID,'task'))}><Icon name="external"/>Task</button>}
+          <div className="openOdoo">
+            <button disabled={!ready || !!pending} title="Open Odoo logged in as admin" onClick={() => openOdoo()}><Icon name="external"/>Open Odoo</button>
+            <Menu label="Open Odoo in debug mode" icon="chevron" items={debugModes.map(([mode, text]) => ({ label: 'Open in ' + text, disabled: !ready || !!pending, run: () => openOdoo(mode) }))}/>
+          </div>
           {status?.Running
             ? <><button disabled={!!pending} onClick={() => void act('Restarting',() => server('restart'))}><Icon name="restart"/>Restart</button>
               <button className="primary" disabled={!!pending} onClick={() => void act('Stopping',() => server('stop'))}><Icon name="stop"/>Stop</button></>
@@ -314,7 +348,10 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
 function App() {
   const [state,setState] = useState<State>();
   const [active,setActive] = useState('');
-  const [modal,setModal] = useState<'create' | 'templates' | 'update'>();
+  const [modal,setModal] = useState<'create' | 'templates' | 'update' | 'disk'>();
+  // The command palette, with the commands gathered when it opens, and those of the workspace shown.
+  const [palette,setPalette] = useState<Command[]>();
+  const workspaceCommands = useRef<{ id: string; list: Command[] }>(undefined);
   const { update, check: checkUpdate } = useUpdate();
   const searchBox = useRef<HTMLInputElement>(null);
   // Sidebar drag and drop: the workspace dragged, and where it would land.
@@ -401,6 +438,9 @@ function App() {
         const next = tabs[(index + (e.shiftKey ? -1 : 1) + tabs.length) % tabs.length];
         showSettings(false);
         void attempt(() => tab(next.ID,'open'));
+      } else if (e.code === 'KeyP' && (e.shiftKey || !(e.target as Element | null)?.closest?.('.xterm'))) {
+        e.preventDefault();
+        openPalette();
       } else if (e.code === 'KeyK' && (e.shiftKey || !(e.target as Element | null)?.closest?.('.xterm'))) {
         e.preventDefault();
         searchBox.current?.focus();
@@ -419,6 +459,27 @@ function App() {
   };
   const openCreate = (w?: Partial<Workspace>) => {setSeed(w);setModal('create');};
   const select = (w: Workspace) => {showSettings(false);void attempt(() => tab(w.ID,'open'));};
+  const checkForUpdate = () => void attempt(async () => {
+    const result = await checkUpdate();
+    if (result.Available) setModal('update');
+    else {setProgress('You have the latest version (' + result.Current + ')');window.setTimeout(() => setProgress(''), 3000);}
+  });
+  const openPalette = () => {
+    if (!state) return;
+    const shown = current && !settingsOpen && workspaceCommands.current?.id === current.ID ? workspaceCommands.current.list : [];
+    setPalette([
+      ...shown,
+      ...byPosition(state.Workspaces.filter(w => !w.Archived && w.ID !== current?.ID)).map(w => ({ group: 'Go to', label: w.Name + (w.Task ? ' · ' + w.Task : ''), run: () => select(w) })),
+      { group: 'App', label: 'New workspace', keys: 'Ctrl+Shift+N', run: () => openCreate() },
+      { group: 'App', label: 'Find a workspace', keys: 'Ctrl+K', run: () => {searchBox.current?.focus();searchBox.current?.select();} },
+      { group: 'App', label: 'Disk usage', run: () => setModal('disk') },
+      { group: 'App', label: 'Templates', run: () => setModal('templates') },
+      { group: 'App', label: 'Settings', keys: 'Ctrl+,', run: () => showSettings(true) },
+      { group: 'App', label: dark ? 'Switch to light theme' : 'Switch to dark theme', run: toggleTheme },
+      { group: 'App', label: 'Check for updates', run: checkForUpdate },
+      ...(state.Workspaces.some(w => w.Archived) ? byPosition(state.Workspaces.filter(w => w.Archived)).map(w => ({ group: 'Archived', label: w.Name, run: () => select(w) })) : []),
+    ]);
+  };
   const matches = (state?.Workspaces ?? []).filter(w => (w.Name + ' ' + w.Branch + ' ' + w.Task).toLowerCase().includes(search.toLowerCase()));
   const byPosition = (list: Workspace[]) => list.slice().sort((a,b) => Number(b.Pinned)-Number(a.Pinned) || a.Position-b.Position);
   const groups: [string, Workspace[]][] = [
@@ -450,11 +511,7 @@ function App() {
   ];
   return <div className="app">
     <aside className="sidebar">
-      <div className="brand"><Mark/><div><strong>Workspaces</strong><small>Odoo Workspace Manager{version && <> · <button className="linkButton" title="Check for updates" onClick={() => void attempt(async () => {
-        const result = await checkUpdate();
-        if (result.Available) setModal('update');
-        else {setProgress('You have the latest version (' + result.Current + ')');window.setTimeout(() => setProgress(''), 3000);}
-      })}>{version}</button></>}</small></div></div>
+      <div className="brand"><Mark/><div><strong>Workspaces</strong><small>Odoo Workspace Manager{version && <> · <button className="linkButton" title="Check for updates" onClick={checkForUpdate}>{version}</button></>}</small></div></div>
       <div className="row searchRow">
         <label className="search"><Icon name="search"/><input ref={searchBox} aria-label="Search workspaces" placeholder="Find a workspace (Ctrl+K)" value={search} onChange={e => setSearch(e.target.value)}
           onKeyDown={e => {
@@ -497,7 +554,9 @@ function App() {
       </nav>
       <footer className="sidebarFooter">
         <button className={'grow' + (settingsOpen ? ' on' : '')} disabled={!state} onClick={() => showSettings(!settingsOpen)}><Icon name="gear"/>Settings<kbd>Ctrl ,</kbd></button>
+        <button className="square" disabled={!state} onClick={openPalette} title="Commands (Ctrl+P)" aria-label="Commands"><Icon name="command"/></button>
         <button className="square" disabled={!state} onClick={() => setModal('templates')} title="Templates" aria-label="Templates"><Icon name="copy"/></button>
+        <button className="square" disabled={!state} onClick={() => setModal('disk')} title="Disk usage" aria-label="Disk usage"><Icon name="disk"/></button>
         {update?.Available && <button className="square updateButton" onClick={() => setModal('update')} title={'Update to version ' + update.Latest} aria-label={'Update to version ' + update.Latest}><Icon name="download"/></button>}
         <button className="square" disabled={!state} onClick={toggleTheme} title={dark ? 'Switch to light theme' : 'Switch to dark theme'} aria-label="Toggle theme"><Icon name={dark ? 'moon' : 'sun'}/></button>
       </footer>
@@ -508,7 +567,7 @@ function App() {
       <div className="workspaces" hidden={settingsOpen}>
         {!current && <div className="empty"><Mark/><h1>{state?.Workspaces.length ? 'Pick a workspace' : 'Create your first workspace'}</h1><p>{state?.Workspaces.length ? 'Choose one in the sidebar to pick up where you left off.' : 'Each Odoo task gets its own worktrees, database, ports and terminals.'}</p>
           <button className="primary" disabled={!state} onClick={() => openCreate()}><Icon name="plus"/>New workspace</button></div>}
-        {state?.Workspaces.map(w => <WorkspaceView key={w.ID} w={w} visible={w.ID === current?.ID} changed={refresh} menu={workspaceMenu(w)} diff={diffs[w.ID]} diffChanged={() => loadDiff(w.ID)}
+        {state?.Workspaces.map(w => <WorkspaceView key={w.ID} w={w} visible={w.ID === current?.ID} changed={refresh} register={list => {workspaceCommands.current = {id: w.ID, list};}} menu={workspaceMenu(w)} diff={diffs[w.ID]} diffChanged={() => loadDiff(w.ID)}
           terms={terms[w.ID] ?? []} startTerminal={launch} updateBadge={(name,status) => setBadges(old => ({...old,[w.ID]:{...old[w.ID],[name]:status}}))}
           closeTerminal={async term => {await api().TerminalClose(term.Key);setTerms(old => ({...old,[w.ID]:old[w.ID]?.filter(t => t.Key !== term.Key) ?? []}));}}/>)}
       </div>
@@ -536,6 +595,12 @@ function App() {
         <button onClick={() => void attempt(async () => {await api().Template({...JSON.parse(templateJSON),ID:''},false);await refresh();})}>Save as new template</button></div>
     </div></Dialog>}
     {update?.Available && modal === 'update' && <UpdateDialog update={update} close={() => setModal(undefined)}/>}
+    {state && modal === 'disk' && <DiskUsageDialog workspaces={state.Workspaces} open={select} close={() => setModal(undefined)}/>}
+    {palette && <Palette commands={palette} close={() => {
+      setPalette(undefined);
+      // Unless the command focused something (the search box, a dialog field), the terminal shown gets the keyboard back.
+      requestAnimationFrame(() => {if (!document.activeElement || document.activeElement === document.body) window.dispatchEvent(new Event('owm:refocus'));});
+    }}/>}
     <AskHost/>
     {deleting && <Dialog title={'Remove ' + deleting.Name} close={() => setDeleting(undefined)}><div className="stack">
       <p>Odoo, tests and the terminals of this workspace are stopped, {deleting.DBManaged ? <>its database <code>{deleting.Database}</code> is dropped, </> : null}then its worktrees and its folder are deleted:</p>

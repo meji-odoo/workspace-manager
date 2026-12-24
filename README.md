@@ -64,6 +64,7 @@ Including Upgrade checks that an [upgrade-util](https://github.com/odoo/upgrade-
 
 | Keys | Action |
 | --- | --- |
+| `Ctrl+P` (`Ctrl+Shift+P` in a terminal) | Command palette: any action or workspace, by typing |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next or previous open workspace |
 | `Ctrl+K` (`Ctrl+Shift+K` in a terminal) | Find a workspace; `Enter` opens the first match |
 | `Alt+0` · `Alt+1` … `Alt+9` | Odoo server · terminal of that number |
@@ -73,7 +74,7 @@ Including Upgrade checks that an [upgrade-util](https://github.com/odoo/upgrade-
 | `Ctrl+Shift+N` · `Ctrl+,` | New workspace · Settings |
 | `Ctrl+click` in a terminal | Open a link in the browser |
 
-Terminals take the keyboard when shown. A tab shows a dot when its terminal printed something while hidden, and a ring when its program ended; double-click a tab to rename it, middle-click to close it. Drag workspaces in the sidebar to reorder them. A desktop notification tells when Odoo stops on its own or a test or module job ends while the window is not in front.
+Terminals take the keyboard when shown. A tab shows a dot when its terminal printed something while hidden, and a ring when its program ended; double-click a tab to rename it, middle-click to close it. Drag workspaces in the sidebar to reorder them. Open Odoo logs you in as admin (password `admin`, as on a new database; otherwise the login page opens), and its arrow opens Odoo in debug mode, with assets or with tests. The disk button in the sidebar shows the folder and database size of every workspace. A desktop notification tells when Odoo stops on its own or a test or module job ends while the window is not in front.
 
 ## Install
 
@@ -120,10 +121,10 @@ make build
 | `make desktop` | Register the launcher and icon for your user, so GNOME shows the app's icon when it runs from `build/bin` |
 | `make test` | Go race tests and Vitest |
 | `make lint` | gofmt, go vet, ESLint and TypeScript |
-| `make package VERSION=0.6.0` | Build the Debian package |
+| `make package VERSION=0.7.0` | Build the Debian package |
 | `make install` / `make uninstall` | Install or remove the package with apt |
 
-Set `OWM_TEST_INITDB=/usr/lib/postgresql/16/bin/initdb` to also run the PostgreSQL tests against a temporary cluster. CI runs lint, tests and packaging on every push; pushing a tag such as `v0.6.0` publishes a release with the `.deb` and its checksum.
+Set `OWM_TEST_INITDB=/usr/lib/postgresql/16/bin/initdb` to also run the PostgreSQL tests against a temporary cluster. CI runs lint, tests and packaging on every push; pushing a tag such as `v0.7.0` publishes a release with the `.deb` and its checksum.
 
 ## Troubleshooting
 

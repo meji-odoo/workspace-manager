@@ -19,6 +19,9 @@ import (
 
 var prPath = regexp.MustCompile(`^/([a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+)/pull/([1-9][0-9]*)/?$`)
 
+// taskID is an odoo.com project task id, as typed in the Task ID field.
+var taskID = regexp.MustCompile(`^[1-9][0-9]*$`)
+
 func pullURL(raw string) (string, string, error) {
 	u, err := url.Parse(raw)
 	if err == nil && u.Scheme == "https" && u.Host == "github.com" && u.User == nil {
@@ -158,16 +161,18 @@ func (m *Manager) OpenResource(id, kind string) error {
 	var path string
 	switch kind {
 	case "odoo":
-		port := w.HTTP
-		if status := m.ServerStatus(w.ID, "server"); status.Running && status.HTTP != 0 {
-			port = status.HTTP // the port chosen when the server started
-		}
-		path = fmt.Sprintf("http://localhost:%d", port)
+		path = fmt.Sprintf("http://localhost:%d", m.odooPort(w))
 	case "pr":
 		if _, _, err = pullURL(w.PR); err != nil {
 			return err
 		}
 		path = w.PR
+	case "task":
+		task := strings.TrimPrefix(strings.TrimSpace(w.Task), "#")
+		if !taskID.MatchString(task) {
+			return fmt.Errorf("the task ID %q is not a number", w.Task)
+		}
+		path = "https://www.odoo.com/mail/view?model=project.task&res_id=" + task
 	case "folder":
 		op = "xdg-open"
 		path = w.Path

@@ -16,6 +16,9 @@ const paths = {
   folder: 'M3 6h6l2 2h10v11H3z',
   pin: 'M9 3h6l-1 6 4 4H6l4-4zM12 13v8',
   download: 'M12 4v11M7 10l5 5 5-5M5 20h14',
+  chevron: 'M6 9l6 6 6-6',
+  disk: 'M3 13l3-8h12l3 8v6H3zM3 13h18M7 16h.01',
+  command: 'M4 6l6 6-6 6M12 18h8',
 } as const;
 export type IconName = keyof typeof paths;
 export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {

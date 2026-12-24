@@ -381,6 +381,9 @@ func (m *Manager) Create(w Workspace) (Workspace, error) {
 	if w.Name == "" || w.Base == "" {
 		return w, errors.New("task name and base version are required")
 	}
+	if w.Modules, err = cleanModules(w.Modules); err != nil {
+		return w, err
+	}
 	w.ID = newID()
 	w.Open = true
 	w.Archived = false

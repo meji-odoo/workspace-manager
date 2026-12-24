@@ -18,9 +18,10 @@ import (
 
 type Settings struct {
 	Community, Enterprise, Upgrade, UpgradeUtil, Root, Python, Shell, Claude, Editor, Browser string
-	Base, Remote, PushRemote, DBHost, DBPort, DBUser, Theme                                   string
-	HTTPStart, GeventStart, TextSize                                                          int
-	ClaudeArgs, OdooArgs                                                                      []string
+	// Modules is the default "Modules to install" of new workspaces, comma-separated.
+	Base, Remote, PushRemote, DBHost, DBPort, DBUser, Theme, Modules string
+	HTTPStart, GeventStart, TextSize                                 int
+	ClaudeArgs, OdooArgs                                             []string
 }
 
 type Repo struct {
@@ -209,6 +210,10 @@ func (m *Manager) SaveSettings(s Settings) error {
 		return errors.New("worktree root, Community repository and Python are required")
 	}
 	if err := validateExtra(s.OdooArgs); err != nil {
+		return err
+	}
+	var err error
+	if s.Modules, err = cleanModules(s.Modules); err != nil {
 		return err
 	}
 	m.mutation.Lock()

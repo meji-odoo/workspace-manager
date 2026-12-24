@@ -49,7 +49,7 @@ export function appShortcut(event: KeyboardEvent) {
   if (event.altKey && !event.ctrlKey && !event.shiftKey) return ['KeyC', 'KeyL', 'KeyG'].includes(event.code);
   if (!event.ctrlKey || event.altKey) return false;
   if (event.code === 'Tab' || (event.code === 'Comma' && !event.shiftKey)) return true;
-  return event.shiftKey && ['KeyK', 'KeyT', 'KeyW', 'KeyR', 'KeyS', 'KeyN'].includes(event.code);
+  return event.shiftKey && ['KeyK', 'KeyP', 'KeyT', 'KeyW', 'KeyR', 'KeyS', 'KeyN'].includes(event.code);
 }
 /**
  * history: earlier output (for the Odoo server, its log file) written before live output.

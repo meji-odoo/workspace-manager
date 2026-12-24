@@ -48,7 +48,7 @@ export function AskHost() {
 }
 
 export type MenuItem = { label: string; icon?: IconName; run: () => void; danger?: boolean; disabled?: boolean } | 'separator';
-export function Menu({ items, label = 'More actions' }: { items: MenuItem[]; label?: string }) {
+export function Menu({ items, label = 'More actions', icon = 'more' }: { items: MenuItem[]; label?: string; icon?: IconName }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -60,7 +60,7 @@ export function Menu({ items, label = 'More actions' }: { items: MenuItem[]; lab
     return () => { window.removeEventListener('mousedown', away); window.removeEventListener('keydown', key); };
   }, [open]);
   return <div className="menuRoot" ref={root}>
-    <button type="button" className="iconButton" aria-label={label} aria-expanded={open} onClick={() => setOpen(!open)}><Icon name="more"/></button>
+    <button type="button" className="iconButton" aria-label={label} title={label} aria-expanded={open} onClick={() => setOpen(!open)}><Icon name={icon}/></button>
     {open && <div className="menu" role="menu">{items.map((item, i) => item === 'separator'
       ? <hr key={i}/>
       : <button key={item.label} role="menuitem" type="button" disabled={item.disabled} className={item.danger ? 'danger' : ''}
@@ -104,7 +104,7 @@ function BranchPlan({ branch, base, plan, change }: { branch: string; base: stri
 
 export function CreateForm({ state, seed, onCreate, close }: { state: State; seed?: Partial<Workspace>; onCreate: (w: Partial<Workspace>) => Promise<void>; close: () => void }) {
   const [w, set] = useState<Partial<Workspace>>({
-    Name: '', Base: state.Settings.Base, Branch: '', Python: state.Settings.Python, DBMode: '', Demo: true, AutoServer: true, AutoClaude: true,
+    Name: '', Base: state.Settings.Base, Branch: '', Python: state.Settings.Python, Modules: state.Settings.Modules ?? '', DBMode: '', Demo: true, AutoServer: true, AutoClaude: true,
     ...seed, Path: '', Database: '', HTTP: 0, Gevent: 0,
   });
   const [pending, busy] = useState(false);
@@ -187,6 +187,7 @@ export function CreateForm({ state, seed, onCreate, close }: { state: State; see
             <option value="">Create new</option><option value="existing">Use existing</option><option value="template">Copy from template</option><option value="restore">Restore backup directory</option><option value="skip">Skip provisioning</option>
           </select></Field>
           {text('Database name', 'Database', 'Generated automatically')}
+          {text('Modules to install', 'Modules', 'base', false, 'Comma-separated, installed when the database is created. The default comes from Settings.')}
           {(w.DBMode === 'template' || w.DBMode === 'restore') && text(w.DBMode === 'template' ? 'Source database' : 'Backup path', 'DBSource', '', true)}
         </div>
       </section>
@@ -203,7 +204,6 @@ export function CreateForm({ state, seed, onCreate, close }: { state: State; see
       {advanced && <section className="formSection">
         <div className="formgrid">
           {(['HTTP','Gevent'] as const).map(key => <Field key={key} label={key + ' port'}><input type="number" min={1024} max={65535} placeholder="Automatic" value={w[key] || ''} onChange={e => update({[key]:Number(e.target.value)})}/></Field>)}
-          {text('Modules to install', 'Modules', 'point_of_sale,pos_restaurant')}
           {text('Python executable', 'Python')}
           {text('Import linked worktree directory', 'Path', 'Leave blank to create new worktrees')}
           <Field label="Extra Odoo options" hint="One per line, for example --dev=xml"><textarea rows={3} value={w.Args?.join('\n') ?? ''} onChange={e => update({Args:e.target.value.split('\n')})}/></Field>
@@ -226,6 +226,7 @@ const settingCards: { title: string; intro: string; rows: Row[] }[] = [
   ]},
   { title: 'Running Odoo', intro: 'Defaults for new workspaces. Each workspace can still change them.', rows: [
     { key: 'Base', label: 'Default version', placeholder: '19.0' },
+    { key: 'Modules', label: 'Modules to install', placeholder: 'base', hint: 'Comma-separated, for example point_of_sale,pos_restaurant. Prefilled in every new workspace, which can still change it.' },
     { key: 'Python', label: 'Python', placeholder: '/home/you/odoo/venv/bin/python', hint: 'Required. The interpreter of your Odoo virtual environment.' },
     { key: 'HTTPStart', label: 'First HTTP port', hint: 'Each new workspace takes the next free port from here.' },
     { key: 'GeventStart', label: 'First gevent port' },

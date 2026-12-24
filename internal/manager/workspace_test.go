@@ -903,3 +903,30 @@ func TestRunbotBranchUsesTheBundleOfTheBranch(t *testing.T) {
 		t.Fatal("missing bundle accepted")
 	}
 }
+
+func TestDefaultModulesAreSavedCleanAndInstalledOnTheNewDatabase(t *testing.T) {
+	m, s, _ := fixture(t)
+	s.Modules = " point_of_sale , pos_restaurant,, "
+	if err := m.SaveSettings(s); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := m.settings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Modules != "point_of_sale,pos_restaurant" {
+		t.Fatalf("modules saved as %q", saved.Modules)
+	}
+	s.Modules = "point_of_sale,--db-filter=x"
+	if err = m.SaveSettings(s); err == nil {
+		t.Fatal("an option was accepted as a module name")
+	}
+	w := Workspace{Path: "/work/x", Base: "19.0", Python: "/env/bin/python", Database: "wm_x", HTTP: 8069, Gevent: 8072, Modules: saved.Modules}
+	args, err := odooCommandFor(w, Settings{}, "server", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(args, " "), "-i point_of_sale,pos_restaurant") {
+		t.Fatalf("modules not installed: %v", args)
+	}
+}
