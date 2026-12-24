@@ -137,7 +137,6 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
     setStatus(now); updateBadge('server',now.Running ? 'Running' : 'Stopped');
   };
   const run = (label: string, fn: () => Promise<unknown>) => () => void act(label, fn);
-  // Logged in as admin; the text returned says when only the login page could be opened.
   const openOdoo = (debug = '') => void act(debug ? 'Opening Odoo in debug mode' : 'Opening Odoo', () => api().OpenOdoo(w.ID, debug));
   const serverTerm: Term = {Key: w.ID + ':server', Kind: 'server', Conversation: ''};
   // The Odoo server is always the first tab of Terminal, so Start Odoo can show it and breakpoints can be answered there.
@@ -219,7 +218,7 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
         <div className="row">
           {hasTask && <button title={'Open task ' + w.Task + ' on odoo.com'} onClick={() => void act('Opening the task',() => api().OpenResource(w.ID,'task'))}><Icon name="external"/>Task</button>}
           <div className="openOdoo">
-            <button disabled={!ready || !!pending} title="Open Odoo logged in as admin" onClick={() => openOdoo()}><Icon name="external"/>Open Odoo</button>
+            <button disabled={!ready || !!pending} onClick={() => openOdoo()}><Icon name="external"/>Open Odoo</button>
             <Menu label="Open Odoo in debug mode" icon="chevron" items={debugModes.map(([mode, text]) => ({ label: 'Open in ' + text, disabled: !ready || !!pending, run: () => openOdoo(mode) }))}/>
           </div>
           {status?.Running

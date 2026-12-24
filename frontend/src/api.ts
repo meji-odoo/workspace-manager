@@ -50,7 +50,7 @@ type API = {
   TerminalClose(key: string): Promise<void>;
   Git(id: string, name: string, action: string, value: string): Promise<string>;
   OpenResource(id: string, kind: string): Promise<void>;
-  OpenOdoo(id: string, debug: string): Promise<string>;
+  OpenOdoo(id: string, debug: string): Promise<void>;
   DiskUsage(): Promise<Usage[] | null>;
   Link(id: string, pr: string, runbot: string, tags: string): Promise<void>;
   PullRequest(url: string): Promise<{ title: string; body: string; headRefName: string; baseRefName: string; headRefOid: string; state: string; reviewDecision: string; statusCheckRollup: unknown; comments: unknown; reviews: unknown }>;
