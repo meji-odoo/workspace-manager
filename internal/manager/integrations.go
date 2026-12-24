@@ -161,7 +161,7 @@ func (m *Manager) OpenResource(id, kind string) error {
 	var path string
 	switch kind {
 	case "odoo":
-		path = fmt.Sprintf("http://localhost:%d", m.odooPort(w))
+		path = odooURL(m.odooPort(w), "")
 	case "pr":
 		if _, _, err = pullURL(w.PR); err != nil {
 			return err
