@@ -74,7 +74,7 @@ Including Upgrade checks that an [upgrade-util](https://github.com/odoo/upgrade-
 | `Ctrl+Shift+N` · `Ctrl+,` | New workspace · Settings |
 | `Ctrl+click` in a terminal | Open a link in the browser |
 
-Terminals take the keyboard when shown. A tab shows a dot when its terminal printed something while hidden, and a ring when its program ended; double-click a tab to rename it, middle-click to close it. Drag workspaces in the sidebar to reorder them. The arrow next to Open Odoo opens it in debug mode, with assets or with tests. The disk button in the sidebar shows the folder and database size of every workspace. A desktop notification tells when Odoo stops on its own or a test or module job ends while the window is not in front.
+Terminals take the keyboard when shown. A tab shows a dot when its terminal printed something while hidden, and a ring when its program ended; double-click a tab to rename it, middle-click to close it. Drag workspaces in the sidebar to reorder them. The arrow next to Open Odoo opens it in debug mode, with assets or with tests. The disk button in the sidebar shows the folder and database size of every workspace. The Self review section asks Claude to check the branch's changes with the skills you tick and lists its findings, each one to send back to Claude to fix or to skip. The star button opens Skills: your own skills in `~/.claude/skills` can be created, edited and deleted there; linked and Community skills are read-only. Settings › Appearance sets the accent colour and a background pattern or picture, and Settings › Git an ending for suggested branch names, such as your handle. A desktop notification tells when Odoo stops on its own or a test or module job ends while the window is not in front.
 
 ## Install
 
@@ -121,10 +121,10 @@ make build
 | `make desktop` | Register the launcher and icon for your user, so GNOME shows the app's icon when it runs from `build/bin` |
 | `make test` | Go race tests and Vitest |
 | `make lint` | gofmt, go vet, ESLint and TypeScript |
-| `make package VERSION=0.7.1` | Build the Debian package |
+| `make package VERSION=0.8.0` | Build the Debian package |
 | `make install` / `make uninstall` | Install or remove the package with apt |
 
-Set `OWM_TEST_INITDB=/usr/lib/postgresql/16/bin/initdb` to also run the PostgreSQL tests against a temporary cluster. CI runs lint, tests and packaging on every push; pushing a tag such as `v0.7.1` publishes a release with the `.deb` and its checksum.
+Set `OWM_TEST_INITDB=/usr/lib/postgresql/16/bin/initdb` to also run the PostgreSQL tests against a temporary cluster. CI runs lint, tests and packaging on every push; pushing a tag such as `v0.8.0` publishes a release with the `.deb` and its checksum.
 
 ## Troubleshooting
 

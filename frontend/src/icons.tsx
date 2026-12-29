@@ -19,6 +19,7 @@ const paths = {
   chevron: 'M6 9l6 6 6-6',
   disk: 'M3 13l3-8h12l3 8v6H3zM3 13h18M7 16h.01',
   command: 'M4 6l6 6-6 6M12 18h8',
+  skills: 'M12 3l2.6 5.6L20 9.3l-4 4 1 5.7-5-2.8-5 2.8 1-5.7-4-4 5.4-.7z',
 } as const;
 export type IconName = keyof typeof paths;
 export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {

@@ -3,13 +3,16 @@ import { createRoot } from 'react-dom/client';
 import { api, copy, lines, listen, type DiffSummary, type LogEvent, type State, type Status, type Term, type Workspace } from './api';
 import { AskHost, CreateForm, Dialog, Field, Menu, Segmented, SettingsPage, ask, confirmAction, textSizeOf, themeOf, type MenuItem } from './forms';
 import { Icon, Mark } from './icons';
+import { Backdrop, hasBackdrop, useAccent, usePicture } from './appearance';
 import { DiskUsageDialog, Palette, type Command } from './palette';
+import { SelfReview } from './selfreview';
+import { SkillsPage } from './skills';
 import { Runbot } from './runbot';
 import { TerminalPanel, altDigit, terminalEvents } from './terminals';
 import { UpdateDialog, useUpdate, useVersion } from './update';
 import './style.css';
 
-const sections = ['Terminal', 'Claude', 'Server logs', 'Git', 'Database', 'Tests', 'Runbot'] as const;
+const sections = ['Terminal', 'Claude', 'Server logs', 'Git', 'Database', 'Tests', 'Self review', 'Runbot'] as const;
 type Section = typeof sections[number];
 /** The section and log shown in each workspace, kept in this browser profile so a restart reopens them. */
 function remembered<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
@@ -334,6 +337,7 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
           <Field label="Modules to install or upgrade"><input value={modules} onChange={e => setModules(e.target.value)}/></Field>
           <div className="row">{(['install','upgrade'] as const).map(op => <span key={op}>{action(op,async () => {await api().Start(w.ID,op,modules);setLogKind('job');select('Server logs');})}</span>)}</div></section>
       </div>}
+      <div hidden={section !== 'Self review'}><SelfReview w={w} active={visible && section === 'Self review'} send={text => launch('claude','',text)} showClaude={() => select('Claude')}/></div>
       <div hidden={section !== 'Runbot'}><Runbot w={w} active={visible && section === 'Runbot'} updated={changed} badge={text => updateBadge('runbot',text)} send={text => launch('claude','',text)}/></div>
     </div>
     {config !== undefined && <Dialog title="Odoo configuration" close={() => setConfig(undefined)}><div className="stack">
@@ -358,6 +362,11 @@ function App() {
   const [dropAt,setDropAt] = useState<{ id: string; after: boolean }>();
   const version = useVersion();
   const [settingsOpen,showSettings] = useState(false);
+  const [skillsOpen,showSkills] = useState(false);
+  // Settings being edited, shown live until saved or discarded; the background picture and its version.
+  const [preview,setPreview] = useState<State['Settings']>();
+  const [pictureVersion,setPictureVersion] = useState(0);
+  const picture = usePicture(pictureVersion);
   const [seed,setSeed] = useState<Partial<Workspace>>();
   const [terms,setTerms] = useState<Record<string,Term[]>>({});
   const [badges,setBadges] = useState<Record<string,Record<string,string>>>({});
@@ -402,15 +411,17 @@ function App() {
     });
     const key = (e: KeyboardEvent) => {
       if (e.ctrlKey && e.shiftKey && e.code === 'KeyN') {e.preventDefault();setSeed(undefined);setModal('create');}
-      if (e.ctrlKey && e.code === 'Comma') {e.preventDefault();showSettings(true);}
+      if (e.ctrlKey && e.code === 'Comma') {e.preventDefault();showSkills(false);showSettings(true);}
     };
     window.addEventListener('keydown',key);
     return () => {off();unprogress();window.removeEventListener('keydown',key);media?.removeEventListener('change', change);};
   }, []);
-  const theme = themeOf(state?.Settings);
+  const look = preview ?? state?.Settings;
+  const theme = themeOf(look);
   const dark = theme === 'system' ? systemDark : theme === 'dark';
   useEffect(() => {document.documentElement.dataset.theme = dark ? 'dark' : 'light';}, [dark]);
-  const textSize = textSizeOf(state?.Settings);
+  useAccent(look?.Accent ?? '', dark);
+  const textSize = textSizeOf(look);
   useEffect(() => {document.documentElement.style.fontSize = textSize + 'px';}, [textSize]);
   const toggleTheme = () => state && void attempt(async () => {await api().SaveSettings({...state.Settings,Theme:dark ? 'light' : 'dark'});await refresh();});
   const launch = async (id: string,kind: string,target = '',prompt = '') => {
@@ -457,7 +468,8 @@ function App() {
     await api().Reorder(ids);await refresh();
   };
   const openCreate = (w?: Partial<Workspace>) => {setSeed(w);setModal('create');};
-  const select = (w: Workspace) => {showSettings(false);void attempt(() => tab(w.ID,'open'));};
+  const select = (w: Workspace) => {showSettings(false);showSkills(false);void attempt(() => tab(w.ID,'open'));};
+  const openSkills = () => {showSettings(false);showSkills(true);};
   const checkForUpdate = () => void attempt(async () => {
     const result = await checkUpdate();
     if (result.Available) setModal('update');
@@ -465,7 +477,7 @@ function App() {
   });
   const openPalette = () => {
     if (!state) return;
-    const shown = current && !settingsOpen && workspaceCommands.current?.id === current.ID ? workspaceCommands.current.list : [];
+    const shown = current && !settingsOpen && !skillsOpen && workspaceCommands.current?.id === current.ID ? workspaceCommands.current.list : [];
     setPalette([
       ...shown,
       ...byPosition(state.Workspaces.filter(w => !w.Archived && w.ID !== current?.ID)).map(w => ({ group: 'Go to', label: w.Name + (w.Task ? ' · ' + w.Task : ''), run: () => select(w) })),
@@ -473,7 +485,8 @@ function App() {
       { group: 'App', label: 'Find a workspace', keys: 'Ctrl+K', run: () => {searchBox.current?.focus();searchBox.current?.select();} },
       { group: 'App', label: 'Disk usage', run: () => setModal('disk') },
       { group: 'App', label: 'Templates', run: () => setModal('templates') },
-      { group: 'App', label: 'Settings', keys: 'Ctrl+,', run: () => showSettings(true) },
+      { group: 'App', label: 'Skills', run: openSkills },
+      { group: 'App', label: 'Settings', keys: 'Ctrl+,', run: () => {showSkills(false);showSettings(true);} },
       { group: 'App', label: dark ? 'Switch to light theme' : 'Switch to dark theme', run: toggleTheme },
       { group: 'App', label: 'Check for updates', run: checkForUpdate },
       ...(state.Workspaces.some(w => w.Archived) ? byPosition(state.Workspaces.filter(w => w.Archived)).map(w => ({ group: 'Archived', label: w.Name, run: () => select(w) })) : []),
@@ -508,7 +521,8 @@ function App() {
     { label: 'Archive', run: () => void attempt(() => tab(w.ID,'archive')) },
     { label: 'Remove workspace…', danger: true, run: () => {setDeleting(w);setUnsaved('');} },
   ];
-  return <div className="app">
+  return <div className={'app' + (hasBackdrop(look, picture) ? ' hasBackdrop' : '')}>
+    {look && <Backdrop settings={look} picture={picture}/>}
     <aside className="sidebar">
       <div className="brand"><Mark/><div><strong>Workspaces</strong><small>Odoo Workspace Manager{version && <> · <button className="linkButton" title="Check for updates" onClick={checkForUpdate}>{version}</button></>}</small></div></div>
       <div className="row searchRow">
@@ -527,7 +541,7 @@ function App() {
           {list.map(w => {
             const h = health(w,badges[w.ID]);
             const sameGroup = !!dragged && list.some(x => x.ID === dragged);
-            return <div className={'item' + (w.ID === current?.ID && !settingsOpen ? ' on' : '') + (dragged === w.ID ? ' dragging' : '')
+            return <div className={'item' + (w.ID === current?.ID && !settingsOpen && !skillsOpen ? ' on' : '') + (dragged === w.ID ? ' dragging' : '')
               + (dropAt?.id === w.ID && sameGroup && dragged !== w.ID ? (dropAt.after ? ' dropAfter' : ' dropBefore') : '')} key={w.ID}
               draggable title="Drag to reorder"
               onDragStart={e => {setDragged(w.ID);e.dataTransfer.effectAllowed = 'move';e.dataTransfer.setData('text/plain', w.Name);}}
@@ -552,9 +566,10 @@ function App() {
         {state && state.Workspaces.length > 0 && !matches.length && <p className="muted pad">Nothing matches “{search}”.</p>}
       </nav>
       <footer className="sidebarFooter">
-        <button className={'grow' + (settingsOpen ? ' on' : '')} disabled={!state} onClick={() => showSettings(!settingsOpen)}><Icon name="gear"/>Settings<kbd>Ctrl ,</kbd></button>
+        <button className={'grow' + (settingsOpen ? ' on' : '')} disabled={!state} onClick={() => {showSkills(false);showSettings(!settingsOpen);}}><Icon name="gear"/>Settings<kbd>Ctrl ,</kbd></button>
         <button className="square" disabled={!state} onClick={openPalette} title="Commands (Ctrl+P)" aria-label="Commands"><Icon name="command"/></button>
         <button className="square" disabled={!state} onClick={() => setModal('templates')} title="Templates" aria-label="Templates"><Icon name="copy"/></button>
+        <button className={'square' + (skillsOpen ? ' on' : '')} disabled={!state} onClick={() => skillsOpen ? showSkills(false) : openSkills()} title="Skills" aria-label="Skills"><Icon name="skills"/></button>
         <button className="square" disabled={!state} onClick={() => setModal('disk')} title="Disk usage" aria-label="Disk usage"><Icon name="disk"/></button>
         {update?.Available && <button className="square updateButton" onClick={() => setModal('update')} title={'Update to version ' + update.Latest} aria-label={'Update to version ' + update.Latest}><Icon name="download"/></button>}
         <button className="square" disabled={!state} onClick={toggleTheme} title={dark ? 'Switch to light theme' : 'Switch to dark theme'} aria-label="Toggle theme"><Icon name={dark ? 'moon' : 'sun'}/></button>
@@ -562,8 +577,10 @@ function App() {
     </aside>
     <main>
       {problem && <div role="alert" className="banner error"><pre>{problem}</pre><button className="iconButton" aria-label="Dismiss" onClick={() => error('')}><Icon name="close"/></button></div>}
-      {state && settingsOpen && <SettingsPage initial={state.Settings} close={() => showSettings(false)} saved={refresh}/>}
-      <div className="workspaces" hidden={settingsOpen}>
+      {state && settingsOpen && <SettingsPage initial={state.Settings} close={() => showSettings(false)} saved={refresh}
+        preview={setPreview} picture={picture} pictureSaved={() => setPictureVersion(n => n + 1)}/>}
+      {state && skillsOpen && !settingsOpen && <SkillsPage close={() => showSkills(false)}/>}
+      <div className="workspaces" hidden={settingsOpen || skillsOpen}>
         {!current && <div className="empty"><Mark/><h1>{state?.Workspaces.length ? 'Pick a workspace' : 'Create your first workspace'}</h1><p>{state?.Workspaces.length ? 'Choose one in the sidebar to pick up where you left off.' : 'Each Odoo task gets its own worktrees, database, ports and terminals.'}</p>
           <button className="primary" disabled={!state} onClick={() => openCreate()}><Icon name="plus"/>New workspace</button></div>}
         {state?.Workspaces.map(w => <WorkspaceView key={w.ID} w={w} visible={w.ID === current?.ID} changed={refresh} register={list => {workspaceCommands.current = {id: w.ID, list};}} menu={workspaceMenu(w)} diff={diffs[w.ID]} diffChanged={() => loadDiff(w.ID)}
