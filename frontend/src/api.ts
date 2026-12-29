@@ -11,6 +11,7 @@ export type Settings = {
   Community: string; Enterprise: string; Upgrade: string; UpgradeUtil: string; Root: string; Python: string; Shell: string;
   Claude: string; Editor: string; Browser: string; Base: string; Remote: string; PushRemote: string;
   DBHost: string; DBPort: string; DBUser: string; Theme: string; Modules: string; HTTPStart: number; GeventStart: number; TextSize: number;
+  BranchSuffix: string; Accent: string; Background: string; BackgroundStrength: number;
   ClaudeArgs: string[]; OdooArgs: string[];
 };
 export type State = { Active: string; Settings: Settings; Workspaces: Workspace[]; Templates: Workspace[] };
@@ -24,6 +25,9 @@ export type Status = { Running: boolean; PID: number; Started: string; HTTP?: nu
 export type RecordData = { id?: number; description?: string; display_name?: string; name?: string; state?: string; result?: string; global_state?: string; global_result?: string; logs?: { canonical_tag?: string; message?: string; level?: string; known_error?: { id?: number } }[]; contents?: { canonical_tag?: string; content?: string }[]; children?: RecordData[]; slots?: Slot[]; commits?: { repo: string; sha: string }[]; create_date?: string; build_time?: number; config?: string };
 export type Slot = { build?: RecordData | false; trigger?: { id: number; name: string; purpose?: string }; skipped?: boolean; manual?: boolean };
 export type Report = { URL: string; ID: string; Kind: string; Refreshed: string; CommitVerification: string; Record: RecordData; Parent?: RecordData; RelatedBuild?: RecordData };
+export type Skill = { Name: string; Description: string; Source: 'personal' | 'project' | 'community'; Path: string; Target: string; Editable: boolean };
+export type Finding = { ID: string; Repo: string; File: string; Line: number; Severity: 'critical' | 'high' | 'medium' | 'low'; Title: string; Detail: string; Suggestion: string };
+export type SelfReviewResult = { Ready: boolean; Updated: string; Findings: Finding[] | null };
 export type Usage = { ID: string; Folder: number; Database: number };
 export type Update = { Current: string; Latest: string; Available: boolean; Installable: boolean; URL: string; Notes: string; Published: string };
 
@@ -52,6 +56,14 @@ type API = {
   OpenResource(id: string, kind: string): Promise<void>;
   OpenOdoo(id: string, debug: string): Promise<void>;
   DiskUsage(): Promise<Usage[] | null>;
+  Skills(): Promise<Skill[] | null>;
+  SkillText(path: string): Promise<string>;
+  SaveSkill(name: string, text: string): Promise<Skill>;
+  DeleteSkill(path: string): Promise<void>;
+  StartSelfReview(id: string, skills: string[]): Promise<string>;
+  SelfReview(id: string): Promise<SelfReviewResult>;
+  SaveBackground(dataURL: string): Promise<void>;
+  Background(): Promise<string>;
   Link(id: string, pr: string, runbot: string, tags: string): Promise<void>;
   PullRequest(url: string): Promise<{ title: string; body: string; headRefName: string; baseRefName: string; headRefOid: string; state: string; reviewDecision: string; statusCheckRollup: unknown; comments: unknown; reviews: unknown }>;
   Runbot(url: string, head: string): Promise<Report>;

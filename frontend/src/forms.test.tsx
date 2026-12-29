@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { CreateForm, SettingsPage } from './forms';
+import { CreateForm, SettingsPage, suggestBranch } from './forms';
+import { accentTokens } from './appearance';
 import type { Settings, State } from './api';
 
 const settings: Settings = {
   Community:'/src/community', Enterprise:'/src/enterprise', Upgrade:'', UpgradeUtil:'', Root:'/work',
   Python:'/env/bin/python', Shell:'/bin/bash', Claude:'/bin/wrapper', Editor:'/bin/editor', Browser:'',
-  Base:'19.0', Remote:'', PushRemote:'', DBHost:'', DBPort:'', DBUser:'', Theme:'dark', Modules:'',
+  Base:'19.0', Remote:'', PushRemote:'', DBHost:'', DBPort:'', DBUser:'', Theme:'dark', Modules:'', BranchSuffix:'', Accent:'', Background:'none', BackgroundStrength:12,
   HTTPStart:8069, GeventStart:8072, TextSize:16, ClaudeArgs:[], OdooArgs:[],
 };
 const state: State = { Active:'', Settings:settings, Workspaces:[], Templates:[] };
@@ -57,14 +58,19 @@ it('saves theme and arguments and confirms the save', async () => {
   const close = vi.fn();
   const saved = vi.fn().mockResolvedValue(undefined);
   try {
-    render(<SettingsPage initial={settings} close={close} saved={saved}/>);
+    const preview = vi.fn();
+    render(<SettingsPage initial={settings} close={close} saved={saved} preview={preview} picture="" pictureSaved={() => {}}/>);
     expect(screen.getByRole('button',{ name:'Save settings' })).toHaveProperty('disabled', true);
     fireEvent.click(screen.getByRole('radio',{ name:'Light' }));
+    fireEvent.click(screen.getByRole('radio',{ name:'Teal' }));
+    fireEvent.click(screen.getByRole('radio',{ name:'Git graph' }));
+    // Appearance shows at once, before saving.
+    expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({Theme:'light', Accent:'#0e7c86', Background:'graph'}));
     fireEvent.change(screen.getByLabelText('Extra Odoo options'), { target: { value:'--dev=all\n\n--workers=2' } });
     fireEvent.click(screen.getByRole('button',{ name:'Save settings' }));
     await screen.findByText('Settings saved.');
     expect(close).not.toHaveBeenCalled();
-    expect(save).toHaveBeenCalledWith(expect.objectContaining({Theme:'light',OdooArgs:['--dev=all','--workers=2']}));
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({Theme:'light',Accent:'#0e7c86',Background:'graph',OdooArgs:['--dev=all','--workers=2']}));
     expect(saved).toHaveBeenCalledOnce();
   } finally {
     vi.unstubAllGlobals();
@@ -78,4 +84,24 @@ it('prefills the modules to install from Settings', async () => {
   fireEvent.change(screen.getByLabelText('Task name'), { target: { value:'POS refund' } });
   fireEvent.click(screen.getByRole('button',{ name:'Create workspace' }));
   await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({Modules:'point_of_sale'})));
+});
+
+it('suggests a branch from the base, the task name and your ending', async () => {
+  expect(suggestBranch('master', 'POS: Refund de café!', 'meji')).toBe('master-pos-refund-de-cafe-meji');
+  expect(suggestBranch('19.0', 'Split bill', '')).toBe('19.0-split-bill');
+  expect(suggestBranch('19.0', '  ', 'meji')).toBe('');
+  render(<CreateForm state={{...state, Settings:{...settings, BranchSuffix:'meji'}}} close={() => {}} onCreate={vi.fn()}/>);
+  fireEvent.change(screen.getByLabelText('Task name'), { target: { value:'Split bill' } });
+  fireEvent.click(screen.getByRole('button',{ name:'Use it' }));
+  expect(screen.getByLabelText('Branch (optional)')).toHaveProperty('value', '19.0-split-bill-meji');
+  expect(screen.queryByRole('button',{ name:'Use it' })).toBeNull();
+});
+
+it('keeps text readable on any accent colour', () => {
+  expect(accentTokens('#ffe066', false)['--on-primary']).toBe('#16171D');
+  expect(accentTokens('#1d4f91', false)['--on-primary']).toBe('#FFFFFF');
+  // A very light accent is darkened for text on white cards, and a very dark one lightened on dark cards.
+  expect(accentTokens('#ffe066', false)['--primary-ink']).not.toBe('rgb(255 224 102)');
+  expect(accentTokens('#101010', true)['--primary-ink']).not.toBe('rgb(16 16 16)');
+  expect(accentTokens('', false)).toEqual({});
 });

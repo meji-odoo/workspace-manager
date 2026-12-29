@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -180,24 +179,9 @@ func (m *Manager) OpenResource(id, kind string) error {
 		if s.Editor == "" {
 			return errors.New("configure an editor")
 		}
+		// The worktree folder itself: the editor shows every repository and reads the .vscode settings there.
 		op = s.Editor
-		folders := []map[string]string{}
-		for _, r := range w.Repos {
-			folders = append(folders, map[string]string{"name": r.Name, "path": r.Path})
-		}
-		data, err := json.MarshalIndent(map[string]any{"folders": folders}, "", "  ")
-		if err != nil {
-			return err
-		}
-		path = filepath.Join(w.Path, "config", "repositories.code-workspace")
-		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-		if err == nil {
-			_, err = f.Write(data)
-			err = errors.Join(err, f.Close())
-		}
-		if err != nil && !errors.Is(err, os.ErrExist) {
-			return err
-		}
+		path = w.Path
 	default:
 		return errors.New("unknown resource")
 	}

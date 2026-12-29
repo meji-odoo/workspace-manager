@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api, lines, type BranchInfo, type Repo, type Settings, type State, type Workspace } from './api';
+import { AppearanceRows } from './appearance';
 import { Icon, type IconName } from './icons';
 
 export function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
@@ -80,6 +81,13 @@ function Switch({ label, checked, change }: { label: string; checked: boolean; c
   </label>;
 }
 
+/** A branch name from the base version, the task name and your ending: master-pos-refund-meji. */
+export function suggestBranch(base: string, name: string, suffix: string) {
+  const slug = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  const task = slug(name).slice(0, 50).replace(/-+$/, '');
+  return task ? [base.trim(), task, slug(suffix)].filter(Boolean).join('-') : '';
+}
+
 type Choice = 'local' | 'new' | 'base' | 'skip';
 type Plan = { name: string; info?: BranchInfo; choice: Choice }[];
 const repoLabel: Record<string, string> = { community: 'Community', enterprise: 'Enterprise', upgrade: 'Upgrade' };
@@ -116,6 +124,7 @@ export function CreateForm({ state, seed, onCreate, close }: { state: State; see
   const configured = (['community', 'enterprise', 'upgrade'] as const).filter(name =>
     name === 'community' ? true : name === 'enterprise' ? !!state.Settings.Enterprise : !!state.Settings.Upgrade);
   const update = (patch: Partial<Workspace>) => set(old => ({...old, ...patch}));
+  const suggestion = suggestBranch(w.Base ?? '', w.Name ?? '', state.Settings.BranchSuffix ?? '');
   const text = (label: string, key: keyof Workspace, placeholder = '', required = false, hint = '') =>
     <Field label={label} hint={hint}><input required={required} placeholder={placeholder} value={String(w[key] ?? '')} onChange={e => update({[key]: e.target.value})}/></Field>;
   const attempt = async (fn: () => Promise<void>) => {
@@ -164,6 +173,7 @@ export function CreateForm({ state, seed, onCreate, close }: { state: State; see
           {text('Base version', 'Base', '19.0', true)}
           {text('Branch (optional)', 'Branch', 'Leave empty to use the base version', false, 'An existing local branch is copied into the workspace, even if it is checked out in your main folder. Otherwise you choose where to create it.')}
         </div>
+        {suggestion && w.Branch !== suggestion && <p className="hint">Suggested branch: <code>{suggestion}</code> <button type="button" className="linkButton" onClick={() => update({Branch: suggestion})}>Use it</button></p>}
         <div className="row align-end">{text('Pull request URL (optional)', 'PR', 'https://github.com/odoo/odoo/pull/…')}
           <button type="button" disabled={pending || !w.PR} onClick={() => void attempt(async () => {
             const pr = await api().PullRequest(w.PR!);
@@ -237,9 +247,10 @@ const settingCards: { title: string; intro: string; rows: Row[] }[] = [
     { key: 'DBPort', label: 'Port', placeholder: '5432' },
     { key: 'DBUser', label: 'User', placeholder: 'Your login' },
   ]},
-  { title: 'Git remotes', intro: 'Leave empty unless your remotes have unusual names.', rows: [
+  { title: 'Git', intro: 'Remotes: leave them empty unless they have unusual names.', rows: [
     { key: 'Remote', label: 'Base remote', placeholder: 'Detected: odoo, ent or origin', hint: 'Where base branches such as 19.0 are fetched from.' },
     { key: 'PushRemote', label: 'Your fork', placeholder: 'For example odoo-dev', hint: 'Where your task branches are pushed.' },
+    { key: 'BranchSuffix', label: 'Branch name ending', placeholder: 'For example meji', hint: 'Ends the branch name suggested for a new workspace, as in master-pos-refund-meji.' },
   ]},
   { title: 'Claude', intro: 'How conversations are started in a workspace.', rows: [
     { key: 'Claude', label: 'Launcher', placeholder: '/path/to/bwrap-claude.sh', hint: 'The program or sandbox wrapper that starts Claude.' },
@@ -255,13 +266,19 @@ export const textSizeOf = (s?: Settings) => s?.TextSize || 16;
 export const themeOf = (s?: Settings) => s?.Theme === 'light' || s?.Theme === 'system' ? s.Theme : 'dark';
 
 const normalize = (s: Settings): Settings => ({...s, ClaudeArgs: lines(s.ClaudeArgs?.join('\n') ?? ''), OdooArgs: lines(s.OdooArgs?.join('\n') ?? '')});
-export function SettingsPage({ initial: raw, close, saved }: { initial: Settings; close: () => void; saved: () => Promise<void> }) {
+export function SettingsPage({ initial: raw, close, saved, preview, picture, pictureSaved }: {
+  initial: Settings; close: () => void; saved: () => Promise<void>;
+  preview: (s: Settings | undefined) => void; picture: string; pictureSaved: () => void;
+}) {
   const [initial, setInitial] = useState(() => normalize(raw));
   const [value, set] = useState(initial);
   const [problem, error] = useState('');
   const [pending, busy] = useState(false);
   const [done, setDone] = useState(false);
   const dirty = JSON.stringify(normalize(value)) !== JSON.stringify(initial);
+  // Theme, colour and background show at once; leaving without saving puts the saved ones back.
+  useEffect(() => { preview(value); }, [value, preview]);
+  useEffect(() => () => preview(undefined), [preview]);
   const save = async () => {
     busy(true); error(''); setDone(false);
     try {
@@ -299,6 +316,7 @@ export function SettingsPage({ initial: raw, close, saved }: { initial: Settings
           <div className="settingControl"><Segmented label="Text size" value={String(textSizeOf(value))} options={[['14','Normal'],['16','Large'],['18','Larger']]} change={size => set({...value, TextSize: Number(size)})}/>
             <span className="hint">Scales the whole window. Terminals have their own size: Ctrl+= and Ctrl+− in a terminal.</span></div>
         </div>
+        <AppearanceRows value={value} set={set} picture={picture} pictureSaved={pictureSaved}/>
       </section>
       {settingCards.map(card => <section className="card settingsCard" key={card.title}>
         <header><h2>{card.title}</h2><p>{card.intro}</p></header>

@@ -930,3 +930,30 @@ func TestDefaultModulesAreSavedCleanAndInstalledOnTheNewDatabase(t *testing.T) {
 		t.Fatalf("modules not installed: %v", args)
 	}
 }
+
+func TestEditorOpensTheWorktreeFolder(t *testing.T) {
+	m, s, _ := fixture(t)
+	w := createFixture(t, m, "open-editor")
+	args := filepath.Join(t.TempDir(), "args")
+	s.Editor = filepath.Join(t.TempDir(), "editor")
+	if err := os.WriteFile(s.Editor, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > "+args+"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SaveSettings(s); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.OpenResource(w.ID, "editor"); err != nil {
+		t.Fatal(err)
+	}
+	var got []byte
+	for i := 0; i < 50 && len(got) == 0; i++ {
+		time.Sleep(20 * time.Millisecond)
+		got, _ = os.ReadFile(args)
+	}
+	if strings.TrimSpace(string(got)) != w.Path {
+		t.Fatalf("editor opened %q, want %q", got, w.Path)
+	}
+	if _, err := os.Stat(filepath.Join(w.Path, "config", "repositories.code-workspace")); !os.IsNotExist(err) {
+		t.Fatalf("a workspace file was written: %v", err)
+	}
+}

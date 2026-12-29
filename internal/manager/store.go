@@ -20,8 +20,11 @@ type Settings struct {
 	Community, Enterprise, Upgrade, UpgradeUtil, Root, Python, Shell, Claude, Editor, Browser string
 	// Modules is the default "Modules to install" of new workspaces, comma-separated.
 	Base, Remote, PushRemote, DBHost, DBPort, DBUser, Theme, Modules string
-	HTTPStart, GeventStart, TextSize                                 int
-	ClaudeArgs, OdooArgs                                             []string
+	// BranchSuffix ends suggested branch names, such as your handle. Accent is a #rrggbb colour or
+	// empty for the default gold; Background is one of backgrounds, shown at BackgroundStrength percent.
+	BranchSuffix, Accent, Background                     string
+	HTTPStart, GeventStart, TextSize, BackgroundStrength int
+	ClaudeArgs, OdooArgs                                 []string
 }
 
 type Repo struct {
@@ -46,6 +49,7 @@ type State struct {
 	Workspaces, Templates []Workspace
 }
 type Manager struct {
+	dir       string // the state folder: database, lock and background picture
 	db        *sql.DB
 	lock      *os.File
 	mutation  sync.Mutex
@@ -77,7 +81,7 @@ func Defaults() Settings {
 	if shell == "" {
 		shell = "/bin/bash"
 	}
-	return Settings{Community: filepath.Join(base, "community"), Enterprise: filepath.Join(base, "enterprise"), Upgrade: filepath.Join(base, "upgrade"), UpgradeUtil: filepath.Join(base, "upgrade-util"), Root: filepath.Join(base, "odoo-git-worktrees"), Python: filepath.Join(base, "odoo-venv-3.12", "bin", "python"), Shell: shell, Claude: find("bwrap-claude.sh"), Editor: find("code"), Base: "19.0", HTTPStart: 8069, GeventStart: 8072, Theme: "dark", TextSize: 16}
+	return Settings{Community: filepath.Join(base, "community"), Enterprise: filepath.Join(base, "enterprise"), Upgrade: filepath.Join(base, "upgrade"), UpgradeUtil: filepath.Join(base, "upgrade-util"), Root: filepath.Join(base, "odoo-git-worktrees"), Python: filepath.Join(base, "odoo-venv-3.12", "bin", "python"), Shell: shell, Claude: find("bwrap-claude.sh"), Editor: find("code"), Base: "19.0", HTTPStart: 8069, GeventStart: 8072, Theme: "dark", TextSize: 16, Background: "none", BackgroundStrength: 12}
 }
 func Open(dir string, emit func(string, any)) (*Manager, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -106,7 +110,7 @@ func Open(dir string, emit func(string, any)) (*Manager, error) {
 		db.Close()
 		return nil, err
 	}
-	m := &Manager{db: db, lock: lock, emit: emit, processes: map[string]*process{}, terminals: map[string]*terminal{}, ports: map[string][2]int{}}
+	m := &Manager{dir: dir, db: db, lock: lock, emit: emit, processes: map[string]*process{}, terminals: map[string]*terminal{}, ports: map[string][2]int{}}
 	// Interrupted provisioning retains its journal and files for inspection.
 	all, err := m.Snapshot()
 	if err == nil {
@@ -214,6 +218,9 @@ func (m *Manager) SaveSettings(s Settings) error {
 	}
 	var err error
 	if s.Modules, err = cleanModules(s.Modules); err != nil {
+		return err
+	}
+	if err = cleanAppearance(&s); err != nil {
 		return err
 	}
 	m.mutation.Lock()
