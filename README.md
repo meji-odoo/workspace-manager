@@ -54,7 +54,7 @@ Including Upgrade checks that an [upgrade-util](https://github.com/odoo/upgrade-
 | 🌳 **Own Git per task** | Community, Enterprise and Upgrade repositories per workspace, from a local branch, a new branch, the base branch or a pull request. |
 | 🗄️ **Databases** | Create, reuse, copy from a template, or restore a backup. Export the database and filestore in one click. |
 | 🖥️ **Terminals** | Tabs for the workspace, each repository, `psql` and the Odoo shell, all with the virtual environment active. Split view, full screen, Ctrl+= / Ctrl+− to zoom. |
-| 🤖 **Claude** | Start or resume conversations inside the workspace, through your sandbox wrapper, with Git working on the worktrees. |
+| 🤖 **Claude** | Start, resume or delete conversations inside the workspace, through your sandbox wrapper, with Git working on the worktrees. The CLAUDE.md imports from outside the workspace are allowed without asking. |
 | 🟢 **Runbot** | The latest batch of the branch as coloured build tiles, failing builds opened with their errors, and every past batch on a click. Checks that Runbot tested your current commits. |
 | ➕ **Diff totals** | Lines added and removed since the base version, across all repositories, in the sidebar and the header. |
 | 🧹 **Clean removal** | Removing a workspace stops its processes, drops the database it created and deletes the folder. Uncommitted changes and commits found nowhere else ask first. |
@@ -74,7 +74,7 @@ Including Upgrade checks that an [upgrade-util](https://github.com/odoo/upgrade-
 | `Ctrl+Shift+N` · `Ctrl+,` | New workspace · Settings |
 | `Ctrl+click` in a terminal | Open a link in the browser |
 
-Terminals take the keyboard when shown. A tab shows a dot when its terminal printed something while hidden, and a ring when its program ended; double-click a tab to rename it, middle-click to close it. Drag workspaces in the sidebar to reorder them. The arrow next to Open Odoo opens it in debug mode, with assets or with tests. The disk button in the sidebar shows the folder and database size of every workspace. The Self review section asks Claude to check the branch's changes with the skills you tick and lists its findings, each one to send back to Claude to fix or to skip. The star button opens Skills: your own skills in `~/.claude/skills` can be created, edited and deleted there; linked and Community skills are read-only. Settings › Appearance sets the accent colour and a background pattern or picture, and Settings › Git an ending for suggested branch names, such as your handle. A desktop notification tells when Odoo stops on its own or a test or module job ends while the window is not in front.
+Terminals take the keyboard when shown. A tab shows a dot when its terminal printed something while hidden, and a ring when its program ended; double-click a tab to rename it, middle-click to close it. Drag workspaces in the sidebar to reorder them. The arrow next to Open Odoo opens it in debug mode, with assets or with tests. The disk button in the sidebar shows the folder and database size of every workspace. The Self review section asks Claude, in a new conversation, to check the branch's changes with the skills you tick and lists its findings, each one to send back to Claude to fix or to skip. The star button opens Skills: your own skills in `~/.claude/skills` can be created, edited and deleted there; linked and Community skills are read-only. Settings › Appearance sets the accent colour and a background pattern or picture, and Settings › Git an ending for suggested branch names, such as your handle. A desktop notification tells when Odoo stops on its own or a test or module job ends while the window is not in front.
 
 ## Install
 
@@ -121,10 +121,10 @@ make build
 | `make desktop` | Register the launcher and icon for your user, so GNOME shows the app's icon when it runs from `build/bin` |
 | `make test` | Go race tests and Vitest |
 | `make lint` | gofmt, go vet, ESLint and TypeScript |
-| `make package VERSION=0.8.0` | Build the Debian package |
+| `make package VERSION=0.8.1` | Build the Debian package |
 | `make install` / `make uninstall` | Install or remove the package with apt |
 
-Set `OWM_TEST_INITDB=/usr/lib/postgresql/16/bin/initdb` to also run the PostgreSQL tests against a temporary cluster. CI runs lint, tests and packaging on every push; pushing a tag such as `v0.8.0` publishes a release with the `.deb` and its checksum.
+Set `OWM_TEST_INITDB=/usr/lib/postgresql/16/bin/initdb` to also run the PostgreSQL tests against a temporary cluster. CI runs lint, tests and packaging on every push; pushing a tag such as `v0.8.1` publishes a release with the `.deb` and its checksum.
 
 ## Troubleshooting
 
