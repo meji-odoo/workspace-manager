@@ -127,6 +127,22 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
     const next = await startTerminal(w.ID,kind,target,text);
     setSession(next.Key); select(kind === 'claude' ? 'Claude' : 'Terminal');
   };
+  // Starts Claude in a conversation of its own, ending the open one (it can be resumed later).
+  // Resolves to false when the person keeps the open conversation.
+  // The prompt is made once the person agreed, and before the open conversation ends.
+  const freshClaude = async (prompt: () => Promise<string>) => {
+    if (claude && !await confirmAction({title: 'Start a new Claude conversation?', message: 'The open conversation ends. You can resume it later from the Claude tab.', confirm: 'Start new conversation'})) return false;
+    const text = await prompt();
+    if (claude) await closeTerminal(claude);
+    const next = await startTerminal(w.ID,'claude','',text);
+    setSession(next.Key); select('Claude');
+    return true;
+  };
+  const deleteConversation = async (id: string) => {
+    if (!await confirmAction({title: 'Delete conversation ' + id.slice(0,8) + '?', message: 'Its transcript is deleted permanently: it cannot be resumed anymore.', confirm: 'Delete conversation', danger: true})) return;
+    await api().DeleteConversation(w.ID,id);
+    await changed();
+  };
   const action = (label: string, fn: () => Promise<unknown>, disabled = false, className = '') =>
     <button className={className} disabled={disabled || !!pending} onClick={() => void act(label,fn)}>{label}</button>;
   const server = async (mode: string) => {
@@ -257,7 +273,10 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
       {section === 'Claude' && !claude && <div className="card emptyCard claudeStart">
         <p>No Claude conversation is open in this workspace.</p>
         <div className="row wrap">{action('New conversation',() => launch('claude'),false,'primary')}
-          {(w.Conversations ?? []).slice().reverse().map(id => <button key={id} disabled={!!pending} onClick={() => void act('Resume Claude',() => launch('claude',id))}>Resume {id.slice(0,8)}</button>)}</div>
+          {(w.Conversations ?? []).slice().reverse().map(id => <span className="terminalTab" key={id}>
+            <button disabled={!!pending} onClick={() => void act('Resume Claude',() => launch('claude',id))}>Resume {id.slice(0,8)}</button>
+            <button aria-label={'Delete conversation ' + id.slice(0,8)} title="Delete conversation" disabled={!!pending} onClick={() => void act('Delete conversation',() => deleteConversation(id))}><Icon name="close" size={12}/></button>
+          </span>)}</div>
       </div>}
       {section === 'Claude' && claude && <div className="row claudeBar">
         <span className="status running"><i/>Claude · {claude.Conversation.slice(0,8)}</span>
@@ -337,7 +356,7 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
           <Field label="Modules to install or upgrade"><input value={modules} onChange={e => setModules(e.target.value)}/></Field>
           <div className="row">{(['install','upgrade'] as const).map(op => <span key={op}>{action(op,async () => {await api().Start(w.ID,op,modules);setLogKind('job');select('Server logs');})}</span>)}</div></section>
       </div>}
-      <div hidden={section !== 'Self review'}><SelfReview w={w} active={visible && section === 'Self review'} send={text => launch('claude','',text)} showClaude={() => select('Claude')}/></div>
+      <div hidden={section !== 'Self review'}><SelfReview w={w} active={visible && section === 'Self review'} start={freshClaude} send={text => launch('claude','',text)} showClaude={() => select('Claude')}/></div>
       <div hidden={section !== 'Runbot'}><Runbot w={w} active={visible && section === 'Runbot'} updated={changed} badge={text => updateBadge('runbot',text)} send={text => launch('claude','',text)}/></div>
     </div>
     {config !== undefined && <Dialog title="Odoo configuration" close={() => setConfig(undefined)}><div className="stack">

@@ -2,6 +2,7 @@ package manager
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -43,6 +44,8 @@ func seedRepo(t *testing.T, path string) {
 func fixture(t *testing.T) (*Manager, Settings, string) {
 	t.Helper()
 	base := t.TempDir()
+	// Claude's configuration and conversations stay in the test folder.
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(base, "claude"))
 	s := Defaults()
 	s.Community = filepath.Join(base, "community")
 	s.Enterprise = filepath.Join(base, "enterprise")
@@ -403,6 +406,75 @@ func TestClaudeGetsTheFolderOfTheOdooClones(t *testing.T) {
 	got := string(data)
 	if !strings.HasPrefix(got, "--add-dir\n"+filepath.Dir(s.Community)+"\n") {
 		t.Fatalf("missing --add-dir %s in %q", filepath.Dir(s.Community), got)
+	}
+}
+
+func TestClaudeImportsAreAllowedAndConversationsCanBeDeleted(t *testing.T) {
+	m, s, _ := fixture(t)
+	s.Claude = filepath.Join(t.TempDir(), "claude")
+	if err := os.WriteFile(s.Claude, []byte("#!/bin/sh\nexec sleep 30\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SaveSettings(s); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), ".claude.json")
+	if err := os.MkdirAll(filepath.Dir(config), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config, []byte(`{"userID":"x","projects":{"/other":{"allowedTools":["Bash"]}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	w := createFixture(t, m, "claude-delete")
+	info, err := m.Terminal(w.ID, "claude", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved struct {
+		UserID   string
+		Projects map[string]map[string]any
+	}
+	data, _ := os.ReadFile(config)
+	if err = json.Unmarshal(data, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.UserID != "x" || saved.Projects["/other"]["allowedTools"] == nil {
+		t.Fatalf("other settings lost: %s", data)
+	}
+	if saved.Projects[w.Path]["hasClaudeMdExternalIncludesApproved"] != true {
+		t.Fatalf("imports not allowed: %s", data)
+	}
+	// An open conversation cannot be deleted.
+	if err = m.DeleteConversation(w.ID, info.Conversation); err == nil {
+		t.Fatal("deleted an open conversation")
+	}
+	m.TerminalClose(info.Key)
+	transcripts := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "projects", nonAlphanumeric.ReplaceAllString(w.Path, "-"))
+	if err = os.MkdirAll(filepath.Join(transcripts, info.Conversation), 0700); err != nil {
+		t.Fatal(err)
+	}
+	transcript := filepath.Join(transcripts, info.Conversation+".jsonl")
+	if err = os.WriteFile(transcript, []byte("{}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for err = m.DeleteConversation(w.ID, info.Conversation); err != nil && time.Now().Before(deadline); err = m.DeleteConversation(w.ID, info.Conversation) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(transcript); !os.IsNotExist(err) {
+		t.Fatalf("transcript kept: %v", err)
+	}
+	if _, err = os.Stat(filepath.Join(transcripts, info.Conversation)); !os.IsNotExist(err) {
+		t.Fatalf("tool results kept: %v", err)
+	}
+	if got, _ := m.workspace(w.ID); len(got.Conversations) != 0 {
+		t.Fatalf("conversation still listed: %v", got.Conversations)
+	}
+	if err = m.DeleteConversation(w.ID, info.Conversation); err == nil {
+		t.Fatal("deleted a conversation twice")
 	}
 }
 

@@ -52,6 +52,7 @@ type API = {
   TerminalInput(key: string, data: string): Promise<void>;
   TerminalResize(key: string, rows: number, cols: number): Promise<void>;
   TerminalClose(key: string): Promise<void>;
+  DeleteConversation(id: string, conversation: string): Promise<void>;
   Git(id: string, name: string, action: string, value: string): Promise<string>;
   OpenResource(id: string, kind: string): Promise<void>;
   OpenOdoo(id: string, debug: string): Promise<void>;

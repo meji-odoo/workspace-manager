@@ -45,7 +45,8 @@ func (p *process) stop() {
 
 type terminal struct {
 	process
-	file *os.File
+	file         *os.File
+	conversation string // the Claude conversation it shows, if any
 }
 
 func (t *terminal) stop() { t.process.stop(); _ = t.file.Close() }
@@ -593,6 +594,9 @@ func (m *Manager) Terminal(id, kind, target, prompt string) (TerminalInfo, error
 			args = append(args, "--", prompt)
 		}
 		env = append(env, "ODOO_BASE="+w.Path)
+		// Without it, Claude asks on the first conversation whether the workspace may use the
+		// CLAUDE.md imports from outside it. It is only a convenience: Claude asks if it fails.
+		_ = allowClaudeImports(w.Path)
 	default:
 		return info, errors.New("unknown terminal kind")
 	}
@@ -605,7 +609,7 @@ func (m *Manager) Terminal(id, kind, target, prompt string) (TerminalInfo, error
 	if err != nil {
 		return info, err
 	}
-	t := &terminal{process: process{cmd: cmd, done: make(chan struct{})}, file: pt}
+	t := &terminal{process: process{cmd: cmd, done: make(chan struct{})}, file: pt, conversation: info.Conversation}
 	m.mu.Lock()
 	m.terminals[info.Key] = t
 	m.mu.Unlock()

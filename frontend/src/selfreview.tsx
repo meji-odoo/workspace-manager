@@ -16,7 +16,8 @@ export const fixRequest = (f: Finding) => [
  * Self review: Claude checks this workspace's changes with the chosen skills and writes findings, without
  * changing code. Each finding can be sent back to Claude to fix, or skipped.
  */
-export function SelfReview({ w, active, send, showClaude }: { w: Workspace; active: boolean; send: (text: string) => Promise<void>; showClaude: () => void }) {
+/** start runs the review in a new Claude conversation (false when the person cancels); send asks the open one for a fix. */
+export function SelfReview({ w, active, start, send, showClaude }: { w: Workspace; active: boolean; start: (prompt: () => Promise<string>) => Promise<boolean>; send: (text: string) => Promise<void>; showClaude: () => void }) {
   const [skills, setSkills] = useState<Skill[]>();
   const [chosen, setChosen] = useState<string[]>(() => stored<string[]>('selfReviewSkills', []));
   const [result, setResult] = useState<SelfReviewResult>();
@@ -48,10 +49,13 @@ export function SelfReview({ w, active, send, showClaude }: { w: Workspace; acti
   const run = async () => {
     setProblem('');
     try {
-      const prompt = await api().StartSelfReview(w.ID, names);
-      setResult(undefined); setSkipped([]); store('skipped:' + w.ID, []);
-      setRunning(true);
-      await send(prompt);
+      const started = await start(async () => {
+        const prompt = await api().StartSelfReview(w.ID, names);
+        setResult(undefined); setSkipped([]); store('skipped:' + w.ID, []);
+        setRunning(true);
+        return prompt;
+      });
+      if (!started) setRunning(false);
     } catch (e) { setProblem(String(e)); setRunning(false); }
   };
   const findings = result?.Findings ?? [];
