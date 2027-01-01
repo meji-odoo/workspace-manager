@@ -6,13 +6,14 @@ import { Icon, Mark } from './icons';
 import { Backdrop, hasBackdrop, useAccent, usePicture } from './appearance';
 import { DiskUsageDialog, Palette, type Command } from './palette';
 import { SelfReview } from './selfreview';
+import { PullRequestComments } from './prcomments';
 import { SkillsPage } from './skills';
 import { Runbot } from './runbot';
 import { TerminalPanel, altDigit, terminalEvents } from './terminals';
 import { UpdateDialog, useUpdate, useVersion } from './update';
 import './style.css';
 
-const sections = ['Terminal', 'Claude', 'Server logs', 'Git', 'Database', 'Tests', 'Self review', 'Runbot'] as const;
+const sections = ['Terminal', 'Claude', 'Server logs', 'Git', 'Database', 'Tests', 'Self review', 'PR comments', 'Runbot'] as const;
 type Section = typeof sections[number];
 /** The section and log shown in each workspace, kept in this browser profile so a restart reopens them. */
 function remembered<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
@@ -38,10 +39,10 @@ const health = (w: Workspace, badges?: Record<string, string>): Health =>
 
 const debugModes: [string, string][] = [['1', 'debug mode'], ['assets', 'debug mode with assets'], ['tests', 'debug mode with tests']];
 
-function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTerminal, updateBadge, menu, diff, diffChanged, register }: {
+function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTerminal, updateBadge, menu, diff, diffChanged, register, hasToken, openSettings }: {
   w: Workspace; visible: boolean; changed: () => Promise<void>; startTerminal: (id: string, kind: string, target?: string, prompt?: string) => Promise<Term>;
   terms: Term[]; closeTerminal: (session: Term) => Promise<void>; updateBadge: (name: string, status: string) => void; menu: MenuItem[];
-  diff?: DiffSummary; diffChanged: () => void; register: (commands: Command[]) => void;
+  diff?: DiffSummary; diffChanged: () => void; register: (commands: Command[]) => void; hasToken: boolean; openSettings: () => void;
 }) {
   const [section, setSection] = useState<Section>(() => remembered('section:' + w.ID, sections, 'Terminal'));
   const select = (next: Section) => {setSection(next);remember('section:' + w.ID, next);};
@@ -127,16 +128,18 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
     const next = await startTerminal(w.ID,kind,target,text);
     setSession(next.Key); select(kind === 'claude' ? 'Claude' : 'Terminal');
   };
-  // Starts Claude in a conversation of its own, ending the open one (it can be resumed later).
-  // Resolves to false when the person keeps the open conversation.
-  // The prompt is made once the person agreed, and before the open conversation ends.
-  const freshClaude = async (prompt: () => Promise<string>) => {
-    if (claude && !await confirmAction({title: 'Start a new Claude conversation?', message: 'The open conversation ends. You can resume it later from the Claude tab.', confirm: 'Start new conversation'})) return false;
-    const text = await prompt();
-    if (claude) await closeTerminal(claude);
-    const next = await startTerminal(w.ID,'claude','',text);
-    setSession(next.Key); select('Claude');
-    return true;
+  // The self review has a Claude conversation of its own, shown in its section, so the workspace's keeps going.
+  const reviewTerm = terms.find(t => t.Kind === 'review');
+  const startReview = async (text: string) => {
+    if (reviewTerm) await closeTerminal(reviewTerm);
+    await startTerminal(w.ID,'review','',text);
+  };
+  const askReview = async (text: string) => {
+    if (reviewTerm) {
+      try {await api().TerminalInput(reviewTerm.Key, '\x1b[200~' + text + '\x1b[201~\r'); return;}
+      catch {await closeTerminal(reviewTerm);} // it has ended: a new one starts
+    }
+    await startTerminal(w.ID,'review','',text);
   };
   const deleteConversation = async (id: string) => {
     if (!await confirmAction({title: 'Delete conversation ' + id.slice(0,8) + '?', message: 'Its transcript is deleted permanently: it cannot be resumed anymore.', confirm: 'Delete conversation', danger: true})) return;
@@ -159,13 +162,13 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
   const openOdoo = (debug = '') => void act(debug ? 'Opening Odoo in debug mode' : 'Opening Odoo', () => api().OpenOdoo(w.ID, debug));
   const serverTerm: Term = {Key: w.ID + ':server', Kind: 'server', Conversation: ''};
   // The Odoo server is always the first tab of Terminal, so Start Odoo can show it and breakpoints can be answered there.
-  const matching = section === 'Claude' ? terms.filter(t => t.Kind === 'claude') : [serverTerm, ...terms.filter(t => t.Kind !== 'claude')];
+  const matching = section === 'Claude' ? terms.filter(t => t.Kind === 'claude') : [serverTerm, ...terms.filter(t => t.Kind !== 'claude' && t.Kind !== 'review')];
   const chosen = matching.find(t => t.Key === session) ?? matching.at(-1);
   const splitWith = split ? matching.filter(t => t.Key !== chosen?.Key).at(-1) : undefined;
   const terminalArea = section === 'Terminal' || section === 'Claude';
   const ready = w.Status === 'ready';
   const state: Health = !ready ? 'attention' : status?.Running ? 'running' : serverError ? 'error' : 'stopped';
-  const terminalTabs = [serverTerm, ...terms.filter(t => t.Kind !== 'claude')];
+  const terminalTabs = [serverTerm, ...terms.filter(t => t.Kind !== 'claude' && t.Kind !== 'review')];
   const close = (t: Term) => void closeTerminal(t).then(() => {
     setActivity(old => without(old, t.Key));
     setNames(old => without(old, t.Key));
@@ -244,7 +247,7 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
             ? <><button disabled={!!pending} onClick={() => void act('Restarting',() => server('restart'))}><Icon name="restart"/>Restart</button>
               <button className="primary" disabled={!!pending} onClick={() => void act('Stopping',() => server('stop'))}><Icon name="stop"/>Stop</button></>
             : <button className="primary" disabled={!ready || !!pending} onClick={() => void act('Starting',() => server('start'))}><Icon name="play"/>Start Odoo</button>}
-          <Menu items={toolsMenu}/>
+          <Menu items={toolsMenu} framed/>
         </div>
       </div>
       <h1>{w.Name}</h1>
@@ -273,9 +276,9 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
       {section === 'Claude' && !claude && <div className="card emptyCard claudeStart">
         <p>No Claude conversation is open in this workspace.</p>
         <div className="row wrap">{action('New conversation',() => launch('claude'),false,'primary')}
-          {(w.Conversations ?? []).slice().reverse().map(id => <span className="terminalTab" key={id}>
+          {(w.Conversations ?? []).slice().reverse().map(id => <span className="splitButton" key={id}>
             <button disabled={!!pending} onClick={() => void act('Resume Claude',() => launch('claude',id))}>Resume {id.slice(0,8)}</button>
-            <button aria-label={'Delete conversation ' + id.slice(0,8)} title="Delete conversation" disabled={!!pending} onClick={() => void act('Delete conversation',() => deleteConversation(id))}><Icon name="close" size={12}/></button>
+            <button className="squareButton deleteSide" aria-label={'Delete conversation ' + id.slice(0,8)} title="Delete conversation" disabled={!!pending} onClick={() => void act('Delete conversation',() => deleteConversation(id))}><Icon name="close" size={14}/></button>
           </span>)}</div>
       </div>}
       {section === 'Claude' && claude && <div className="row claudeBar">
@@ -298,7 +301,7 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
       <div hidden={!terminalArea} className={splitWith ? 'split terminalGroup' : 'terminalGroup'}>
         <TerminalPanel item={serverTerm} history={() => api().Log(w.ID,'server',false)} visible={visible && section === 'Terminal' && (chosen?.Key === serverTerm.Key || splitWith?.Key === serverTerm.Key)}
           focused={section === 'Terminal' && chosen?.Key === serverTerm.Key} focusTick={focusTick}/>
-        {terms.map(t => <TerminalPanel key={t.Key} item={t} search={t.Kind !== 'claude'} visible={visible && terminalArea && (chosen?.Key === t.Key || splitWith?.Key === t.Key)}
+        {terms.filter(t => t.Kind !== 'review').map(t => <TerminalPanel key={t.Key} item={t} search={t.Kind !== 'claude'} visible={visible && terminalArea && (chosen?.Key === t.Key || splitWith?.Key === t.Key)}
           focused={terminalArea && chosen?.Key === t.Key} focusTick={focusTick}
           activity={kind => setActivity(old => old[t.Key] === kind || old[t.Key] === 'exited' ? old : {...old, [t.Key]: kind})}/>)}
       </div>
@@ -356,7 +359,10 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
           <Field label="Modules to install or upgrade"><input value={modules} onChange={e => setModules(e.target.value)}/></Field>
           <div className="row">{(['install','upgrade'] as const).map(op => <span key={op}>{action(op,async () => {await api().Start(w.ID,op,modules);setLogKind('job');select('Server logs');})}</span>)}</div></section>
       </div>}
-      <div hidden={section !== 'Self review'}><SelfReview w={w} active={visible && section === 'Self review'} start={freshClaude} send={text => launch('claude','',text)} showClaude={() => select('Claude')}/></div>
+      <div hidden={section !== 'Self review'}><SelfReview w={w} active={visible && section === 'Self review'} start={startReview} ask={askReview}
+        send={text => launch('claude','',text)} hasTerminal={!!reviewTerm} serverRunning={!!status?.Running}
+        terminal={shown => reviewTerm && <div className="terminalGroup reviewTerminal"><TerminalPanel key={reviewTerm.Key} item={reviewTerm} visible={shown} focused={shown} focusTick={focusTick}/></div>}/></div>
+      <div hidden={section !== 'PR comments'}><PullRequestComments w={w} active={visible && section === 'PR comments'} hasToken={hasToken} openSettings={openSettings} send={text => launch('claude','',text)}/></div>
       <div hidden={section !== 'Runbot'}><Runbot w={w} active={visible && section === 'Runbot'} updated={changed} badge={text => updateBadge('runbot',text)} send={text => launch('claude','',text)}/></div>
     </div>
     {config !== undefined && <Dialog title="Odoo configuration" close={() => setConfig(undefined)}><div className="stack">
@@ -603,6 +609,7 @@ function App() {
         {!current && <div className="empty"><Mark/><h1>{state?.Workspaces.length ? 'Pick a workspace' : 'Create your first workspace'}</h1><p>{state?.Workspaces.length ? 'Choose one in the sidebar to pick up where you left off.' : 'Each Odoo task gets its own worktrees, database, ports and terminals.'}</p>
           <button className="primary" disabled={!state} onClick={() => openCreate()}><Icon name="plus"/>New workspace</button></div>}
         {state?.Workspaces.map(w => <WorkspaceView key={w.ID} w={w} visible={w.ID === current?.ID} changed={refresh} register={list => {workspaceCommands.current = {id: w.ID, list};}} menu={workspaceMenu(w)} diff={diffs[w.ID]} diffChanged={() => loadDiff(w.ID)}
+          hasToken={!!state?.Settings.GitHubToken} openSettings={() => {showSkills(false);showSettings(true);}}
           terms={terms[w.ID] ?? []} startTerminal={launch} updateBadge={(name,status) => setBadges(old => ({...old,[w.ID]:{...old[w.ID],[name]:status}}))}
           closeTerminal={async term => {await api().TerminalClose(term.Key);setTerms(old => ({...old,[w.ID]:old[w.ID]?.filter(t => t.Key !== term.Key) ?? []}));}}/>)}
       </div>

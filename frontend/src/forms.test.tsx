@@ -8,7 +8,7 @@ import type { Settings, State } from './api';
 const settings: Settings = {
   Community:'/src/community', Enterprise:'/src/enterprise', Upgrade:'', UpgradeUtil:'', Root:'/work',
   Python:'/env/bin/python', Shell:'/bin/bash', Claude:'/bin/wrapper', Editor:'/bin/editor', Browser:'',
-  Base:'19.0', Remote:'', PushRemote:'', DBHost:'', DBPort:'', DBUser:'', Theme:'dark', Modules:'', BranchSuffix:'', Accent:'', Background:'none', BackgroundStrength:12,
+  Base:'19.0', Remote:'', PushRemote:'', DBHost:'', DBPort:'', DBUser:'', Theme:'dark', Modules:'', BranchSuffix:'', Accent:'', Background:'none', BackgroundStrength:12, GitHubToken:'',
   HTTPStart:8069, GeventStart:8072, TextSize:16, ClaudeArgs:[], OdooArgs:[],
 };
 const state: State = { Active:'', Settings:settings, Workspaces:[], Templates:[] };
@@ -42,6 +42,9 @@ it('uses an existing branch and asks where to create it in the other repositorie
     fireEvent.click(screen.getByRole('button',{ name:'Create workspace' }));
     await screen.findByText(/Copied into the workspace/);
     expect(create).not.toHaveBeenCalled();
+    // Upgrade has only master, whatever the version.
+    expect(within(screen.getByRole('radiogroup',{ name:'Upgrade checkout' })).getByRole('radio',{ name:'Base master' })).toBeTruthy();
+    expect(within(screen.getByRole('radiogroup',{ name:'Enterprise checkout' })).getByRole('radio',{ name:'Base 19.0' })).toBeTruthy();
     fireEvent.click(within(screen.getByRole('radiogroup',{ name:'Enterprise checkout' })).getByRole('radio',{ name:'Create master-food-meji' }));
     fireEvent.click(screen.getByRole('button',{ name:'Create workspace' }));
     await waitFor(() => expect(create).toHaveBeenCalled());
@@ -75,6 +78,16 @@ it('saves theme and arguments and confirms the save', async () => {
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it('follows the theme switched from the sidebar while Settings is open', () => {
+  const preview = vi.fn();
+  const { rerender } = render(<SettingsPage initial={settings} close={() => {}} saved={vi.fn()} preview={preview} picture="" pictureSaved={() => {}}/>);
+  rerender(<SettingsPage initial={{...settings, Theme:'light'}} close={() => {}} saved={vi.fn()} preview={preview} picture="" pictureSaved={() => {}}/>);
+  expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({Theme:'light'}));
+  expect(screen.getByRole('radio',{ name:'Light' })).toHaveProperty('ariaChecked', 'true');
+  // Nothing to save: the theme was already saved by the sidebar.
+  expect(screen.getByRole('button',{ name:'Save settings' })).toHaveProperty('disabled', true);
 });
 
 it('prefills the modules to install from Settings', async () => {
