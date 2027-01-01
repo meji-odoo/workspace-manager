@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { api, copy, lines, listen, type DiffSummary, type LogEvent, type State, type Status, type Term, type Workspace } from './api';
-import { AskHost, CreateForm, Dialog, Field, Menu, Segmented, SettingsPage, ask, confirmAction, textSizeOf, themeOf, type MenuItem } from './forms';
+import { AskHost, CreateForm, Dialog, Field, Menu, SettingsPage, ask, confirmAction, textSizeOf, themeOf, type MenuItem } from './forms';
 import { Icon, Mark } from './icons';
 import { Backdrop, hasBackdrop, useAccent, usePicture } from './appearance';
 import { DiskUsageDialog, Palette, type Command } from './palette';
@@ -13,7 +13,7 @@ import { TerminalPanel, altDigit, terminalEvents } from './terminals';
 import { UpdateDialog, useUpdate, useVersion } from './update';
 import './style.css';
 
-const sections = ['Terminal', 'Claude', 'Server logs', 'Git', 'Database', 'Tests', 'Self review', 'PR comments', 'Runbot'] as const;
+const sections = ['Terminal', 'Claude', 'Git', 'Database', 'Tests', 'Self review', 'PR comments', 'Runbot'] as const;
 type Section = typeof sections[number];
 /** The section and log shown in each workspace, kept in this browser profile so a restart reopens them. */
 function remembered<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
@@ -66,9 +66,7 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
   const [status,setStatus] = useState<Status>();
   const [serverError,setServerError] = useState(false);
   const [output,setOutput] = useState('');
-  const clearers = useRef<Record<string, () => void>>({});
-  const [logKind,setLogKindState] = useState<'server' | 'job'>(() => remembered('log:' + w.ID, ['server','job'] as const, 'server'));
-  const setLogKind = (kind: 'server' | 'job') => {setLogKindState(kind);remember('log:' + w.ID, kind);};
+  const clearJob = useRef<() => void>(undefined);
   // Terminals that printed while hidden ('output') or whose program ended ('exited'), and names given to tabs.
   const [activity,setActivity] = useState<Record<string, 'output' | 'exited'>>({});
   const [names,setNames] = useState<Record<string, string>>({});
@@ -190,7 +188,7 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
       const go = (fn: () => void) => {event.preventDefault();fn();};
       if (tab) return go(() => {select('Terminal');setSession(tab.Key);});
       if (event.altKey && !event.ctrlKey && !event.shiftKey && !event.metaKey) {
-        const target = ({KeyC: 'Claude', KeyL: 'Server logs', KeyG: 'Git'} as Record<string, Section>)[event.code];
+        const target = ({KeyC: 'Claude', KeyG: 'Git'} as Record<string, Section>)[event.code];
         if (target) go(() => select(target));
         return;
       }
@@ -226,9 +224,9 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
     ] : []),
     ...(hasTask ? [{ label: 'Open task ' + w.Task + ' on odoo.com', run: run('Opening the task', () => api().OpenResource(w.ID, 'task')) }] : []),
     { label: 'New terminal', keys: 'Ctrl+Shift+T', run: run('Opening terminal', () => launch('workspace')) },
-    ...sections.map(item => ({ label: 'Show ' + item, keys: ({Claude: 'Alt+C', 'Server logs': 'Alt+L', Git: 'Alt+G'} as Record<string, string>)[item], run: () => select(item) })),
+    ...sections.map(item => ({ label: 'Show ' + item, keys: ({Claude: 'Alt+C', Git: 'Alt+G'} as Record<string, string>)[item], run: () => select(item) })),
     { label: 'Fetch base branches', run: () => {select('Git');void act('Fetch base branches', async () => {const result = await api().FetchBase(w.ID);diffChanged();return result;});} },
-    ...(w.TestTags ? [{ label: 'Run tests ' + w.TestTags, run: () => void act('Run tests', async () => {await api().Start(w.ID,'test',w.TestTags);setLogKind('job');select('Server logs');}) }] : []),
+    ...(w.TestTags ? [{ label: 'Run tests ' + w.TestTags, run: () => void act('Run tests', async () => {await api().Start(w.ID,'test',w.TestTags);select('Tests');}) }] : []),
     ...toolsMenu.flatMap(item => item === 'separator' || item.disabled ? [] : [{ label: item.label.replace(/…$/, ''), run: item.run }]),
   ].map(c => ({ ...c, group: w.Name }));
   useEffect(() => { if (visible) register(commands); });
@@ -305,15 +303,6 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
           focused={terminalArea && chosen?.Key === t.Key} focusTick={focusTick}
           activity={kind => setActivity(old => old[t.Key] === kind || old[t.Key] === 'exited' ? old : {...old, [t.Key]: kind})}/>)}
       </div>
-      {section === 'Server logs' && <div className="row wrap">
-        <Segmented label="Output" value={logKind} options={[['server','Odoo server'],['job','Tests and module jobs']]} change={setLogKind}/>
-        <span className="hint grow">The Odoo server shell, also in Terminal. Type to answer a breakpoint(); Ctrl+C stops Odoo and keeps the shell.</span>
-        {action('Clear log',async () => {if (await confirmAction({title: 'Clear this log?', message: 'The log file of this workspace is emptied. The running process is not affected.', confirm: 'Clear log', danger: true})) {await api().Log(w.ID,logKind,true);clearers.current[logKind]?.();}})}
-      </div>}
-      {(['server','job'] as const).map(kind => <div key={kind} className="terminalGroup" hidden={section !== 'Server logs' || logKind !== kind}>
-        <TerminalPanel item={{Key: w.ID + ':' + kind, Kind: kind, Conversation: ''}} visible={visible && section === 'Server logs' && logKind === kind}
-          history={() => api().Log(w.ID,kind,false)} clearRef={clear => {clearers.current[kind] = clear;}}/>
-      </div>)}
       {section === 'Git' && <div className="stack">
         <section className="card panel"><h3>Inspect</h3>
           <div className="row wrap"><select aria-label="Repository" value={repo} onChange={e => setRepo(e.target.value)}>{w.Repos.map(r => <option key={r.Name}>{r.Name}</option>)}</select>
@@ -353,12 +342,19 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
       {section === 'Tests' && <div className="stack">
         <section className="card panel"><h3>Run tests</h3>
           <Field label="Odoo test tags"><input placeholder="/point_of_sale:TestPointOfSale.test_refund" value={tags} onChange={e => setTags(e.target.value)}/></Field>
-          <div className="row wrap">{action('Run tests',async () => {await api().Link(w.ID,w.PR,w.RunbotURL,tags);await changed();await api().Start(w.ID,'test',tags);setLogKind('job');select('Server logs');},false,'primary')}
+          <div className="row wrap">{action('Run tests',async () => {await api().Link(w.ID,w.PR,w.RunbotURL,tags);await changed();await api().Start(w.ID,'test',tags);select('Tests');},false,'primary')}
             {action('Stop job',() => api().Stop(w.ID,'job'))}{action('Save test tags',async () => {await api().Link(w.ID,w.PR,w.RunbotURL,tags);await changed();})}</div></section>
         <section className="card panel"><h3>Modules</h3>
           <Field label="Modules to install or upgrade"><input value={modules} onChange={e => setModules(e.target.value)}/></Field>
-          <div className="row">{(['install','upgrade'] as const).map(op => <span key={op}>{action(op,async () => {await api().Start(w.ID,op,modules);setLogKind('job');select('Server logs');})}</span>)}</div></section>
+          <div className="row">{(['install','upgrade'] as const).map(op => <span key={op}>{action(op,async () => {await api().Start(w.ID,op,modules);select('Tests');})}</span>)}</div></section>
+        <div className="row"><h3 className="grow">Output of tests and module jobs</h3>
+          {action('Clear log',async () => {if (await confirmAction({title: 'Clear this log?', message: 'The log file of tests and module jobs is emptied. A running job is not affected.', confirm: 'Clear log', danger: true})) {await api().Log(w.ID,'job',true);clearJob.current?.();}})}</div>
       </div>}
+      {/* The job log stays mounted, so its output is kept while other sections are shown. The Odoo server's output is its tab in Terminal. */}
+      <div className="terminalGroup jobOutput" hidden={section !== 'Tests'}>
+        <TerminalPanel item={{Key: w.ID + ':job', Kind: 'job', Conversation: ''}} visible={visible && section === 'Tests'}
+          history={() => api().Log(w.ID,'job',false)} clearRef={clear => {clearJob.current = clear;}}/>
+      </div>
       <div hidden={section !== 'Self review'}><SelfReview w={w} active={visible && section === 'Self review'} start={startReview} ask={askReview}
         send={text => launch('claude','',text)} hasTerminal={!!reviewTerm} serverRunning={!!status?.Running}
         terminal={shown => reviewTerm && <div className="terminalGroup reviewTerminal"><TerminalPanel key={reviewTerm.Key} item={reviewTerm} visible={shown} focused={shown} focusTick={focusTick}/></div>}/></div>
