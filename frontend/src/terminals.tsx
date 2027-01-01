@@ -18,7 +18,7 @@ function setFontSize(size: number) {
   try { localStorage.setItem('terminalFontSize', String(fontSize)); } catch { /* storage unavailable */ }
   fontListeners.forEach(listener => listener(fontSize));
 }
-// Several panels may show the same session, for example the Odoo server in Terminal and in Server logs.
+// Several panels may show the same session.
 const subscribers = new Map<string, Set<(event: TerminalEvent) => void>>();
 export function terminalEvents() {
   return listen<TerminalEvent>('terminal', event => {
@@ -39,14 +39,14 @@ export function altDigit(event: KeyboardEvent) {
 }
 /**
  * Keys the app handles even while a terminal has the keyboard, so they never reach the shell: Alt+digit
- * (terminal tabs), Alt+C/L/G (Claude, Server logs, Git), Ctrl+Tab (workspaces), Ctrl+Shift+K (find a
+ * (terminal tabs), Alt+C/G (Claude, Git), Ctrl+Tab (workspaces), Ctrl+Shift+K (find a
  * workspace), Ctrl+Shift+T/W (open or close a terminal), Ctrl+Shift+R/S (restart, start or stop Odoo),
  * Ctrl+Shift+N (new workspace) and Ctrl+, (Settings). Ctrl+K alone stays bash's kill-line in terminals.
  */
 export function appShortcut(event: KeyboardEvent) {
   if (event.type !== 'keydown' || event.metaKey) return false;
   if (altDigit(event) >= 0) return true;
-  if (event.altKey && !event.ctrlKey && !event.shiftKey) return ['KeyC', 'KeyL', 'KeyG'].includes(event.code);
+  if (event.altKey && !event.ctrlKey && !event.shiftKey) return ['KeyC', 'KeyG'].includes(event.code);
   if (!event.ctrlKey || event.altKey) return false;
   if (event.code === 'Tab' || (event.code === 'Comma' && !event.shiftKey)) return true;
   return event.shiftKey && ['KeyK', 'KeyP', 'KeyT', 'KeyW', 'KeyR', 'KeyS', 'KeyN'].includes(event.code);

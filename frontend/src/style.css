@@ -448,6 +448,7 @@ input[type=range] { accent-color: var(--primary-ink); }
 .severity.high { color: var(--attention); }
 
 /* Self review: its own Claude conversation, and what Claude saw when it showed a finding. */
+.jobOutput { min-height: 320px; }
 .selfReview .reviewTerminal { min-height: 480px; height: 60vh; }
 .proof { display: grid; gap: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
 .proofResult.reproduced { color: var(--error); }

@@ -70,7 +70,7 @@ Including Upgrade checks that an [upgrade-util](https://github.com/odoo/upgrade-
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next or previous open workspace |
 | `Ctrl+K` (`Ctrl+Shift+K` in a terminal) | Find a workspace; `Enter` opens the first match |
 | `Alt+0` · `Alt+1` … `Alt+9` | Odoo server · terminal of that number |
-| `Alt+C` · `Alt+L` · `Alt+G` | Claude · Server logs · Git |
+| `Alt+C` · `Alt+G` | Claude · Git |
 | `Ctrl+Shift+T` / `Ctrl+Shift+W` | Open a terminal in the workspace / close the current one |
 | `Ctrl+Shift+R` · `Ctrl+Shift+S` | Restart (or start) Odoo · start or stop Odoo |
 | `Ctrl+Shift+N` · `Ctrl+,` | New workspace · Settings |
