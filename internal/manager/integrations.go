@@ -142,7 +142,8 @@ func (m *Manager) Git(id, name, action, value string) (string, error) {
 		m.mutation.Lock()
 		defer m.mutation.Unlock()
 	}
-	return git(ctx, r.Path, args...)
+	// Shown in the Git section: git's messages on stderr (push and fetch progress) are part of it.
+	return command(ctx, r.Path, "git", args...)
 }
 func (m *Manager) OpenResource(id, kind string) error {
 	w, err := m.workspace(id)

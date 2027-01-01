@@ -560,7 +560,7 @@ func (m *Manager) Terminal(id, kind, target, prompt string) (TerminalInfo, error
 		if err != nil {
 			return info, err
 		}
-	case "claude":
+	case "claude", "review":
 		if s.Claude == "" {
 			return info, errors.New("configure the Claude wrapper in Settings")
 		}
@@ -575,6 +575,13 @@ func (m *Manager) Terminal(id, kind, target, prompt string) (TerminalInfo, error
 		// point to, so git works inside the sandbox.
 		args = []string{s.Claude, "--add-dir", filepath.Dir(s.Community)}
 		args = append(args, s.ClaudeArgs...)
+		if kind == "review" {
+			// The self review runs in a conversation of its own, beside the workspace's, and is not
+			// listed with them. Reading and writing its review folder need no approval.
+			args = append(args, "--allowedTools", "Read", "Grep", "Glob", "Write(./review/**)", "Edit(./review/**)",
+				"Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git merge-base:*)", "Bash(git status:*)")
+			target = ""
+		}
 		if target != "" {
 			found := false
 			for _, session := range w.Conversations {
@@ -593,7 +600,8 @@ func (m *Manager) Terminal(id, kind, target, prompt string) (TerminalInfo, error
 		if prompt != "" {
 			args = append(args, "--", prompt)
 		}
-		env = append(env, "ODOO_BASE="+w.Path)
+		// Playwright keeps what it downloads (its ffmpeg, to record videos) where the sandbox can write.
+		env = append(env, "ODOO_BASE="+w.Path, "PLAYWRIGHT_BROWSERS_PATH="+filepath.Join(w.Path, ".playwright"))
 		// Without it, Claude asks on the first conversation whether the workspace may use the
 		// CLAUDE.md imports from outside it. It is only a convenience: Claude asks if it fails.
 		_ = allowClaudeImports(w.Path)

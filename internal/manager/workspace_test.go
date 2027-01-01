@@ -707,6 +707,10 @@ func withUpgrade(t *testing.T, m *Manager, s Settings, util bool) Settings {
 	t.Helper()
 	s.Upgrade = filepath.Join(t.TempDir(), "upgrade")
 	seedRepo(t, s.Upgrade)
+	// Like the real Upgrade repository: only master, which holds every version.
+	runGit(t, s.Upgrade, "branch", "-m", "19.0", "master")
+	runGit(t, s.Upgrade, "update-ref", "-d", "refs/remotes/odoo/19.0")
+	runGit(t, s.Upgrade, "update-ref", "refs/remotes/odoo/master", "HEAD")
 	s.UpgradeUtil = filepath.Join(t.TempDir(), "upgrade-util")
 	if util {
 		if err := os.MkdirAll(filepath.Join(s.UpgradeUtil, "src"), 0700); err != nil {
@@ -767,6 +771,9 @@ func TestBranchCheckedOutInMainCloneAndChosenNewBranch(t *testing.T) {
 	if got := runGit(t, upgrade.Path, "branch", "--show-current"); got != branch {
 		t.Fatalf("upgrade did not get the new branch: %q", got)
 	}
+	if upgrade.Base != "master" {
+		t.Fatalf("upgrade based on %q, not master", upgrade.Base)
+	}
 	args, err := odooCommand(w, s, "server", "")
 	if err != nil {
 		t.Fatal(err)
@@ -774,6 +781,28 @@ func TestBranchCheckedOutInMainCloneAndChosenNewBranch(t *testing.T) {
 	want := "--upgrade-path=" + filepath.Join(s.UpgradeUtil, "src") + ",../upgrade/migrations"
 	if !slices.Contains(args, want) {
 		t.Fatalf("missing %s in %v", want, args)
+	}
+}
+
+func TestUpgradeFollowsMasterWhateverTheVersion(t *testing.T) {
+	m, s, _ := fixture(t)
+	s = withUpgrade(t, m, s, true)
+	w, err := m.Create(Workspace{Name: "Upgrade on base", Base: "19.0", Branch: "19.0-task-meji", DBMode: "skip", Repos: []Repo{
+		{Name: "community", Mode: "new"}, {Name: "upgrade", Mode: "base"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	upgrade, _ := repoFor(w, "upgrade")
+	if upgrade.Base != "master" || upgrade.Branch != "master" {
+		t.Fatalf("upgrade base %q, branch %q", upgrade.Base, upgrade.Branch)
+	}
+	if got := runGit(t, upgrade.Path, "branch", "--show-current"); got != "master" {
+		t.Fatalf("upgrade checked out %q", got)
+	}
+	community, _ := repoFor(w, "community")
+	if community.Base != "19.0" {
+		t.Fatalf("community base %q", community.Base)
 	}
 }
 
@@ -852,6 +881,29 @@ func TestDiffStatsAddUpBranchAndUncommittedChanges(t *testing.T) {
 	}
 	if sum.Files != 2 || sum.Added != 4 || sum.Removed != 1 || sum.Commits != 1 || sum.Untracked != 1 {
 		t.Fatalf("unexpected summary %+v", sum)
+	}
+}
+
+// Git may print warnings on stderr, such as "unable to find all commit-graph files" in a shared clone
+// whose source was repacked. They must not be read as part of a commit hash: the diff then went to 0.
+func TestDiffStatsIgnoreGitWarnings(t *testing.T) {
+	m, _, _ := fixture(t)
+	w := createFixture(t, m, "task/warnings")
+	community := w.Repos[0].Path
+	runGit(t, community, "config", "user.name", "Test")
+	runGit(t, community, "config", "user.email", "test@example.invalid")
+	if err := os.WriteFile(filepath.Join(community, "feature.py"), []byte("a\nb\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, community, "add", "feature.py")
+	runGit(t, community, "commit", "-m", "feature")
+	t.Setenv("GIT_TRACE", "1") // every git command now writes to stderr
+	sum, err := m.DiffStats(w.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Added != 2 || sum.Commits != 1 || sum.Files != 1 {
+		t.Fatalf("warnings read as output: %+v", sum)
 	}
 }
 

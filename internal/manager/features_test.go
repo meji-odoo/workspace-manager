@@ -3,12 +3,17 @@ package manager
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
+	"fmt"
 	"image"
 	"image/png"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func writeSkill(t *testing.T, dir, name, description string) {
@@ -135,5 +140,185 @@ func TestAppearanceIsCheckedAndThePictureKept(t *testing.T) {
 	}
 	if picture, err := m.Background(); err != nil || picture != url {
 		t.Fatalf("picture %.40q, %v", picture, err)
+	}
+}
+
+func TestFindingProofsAreReadAndTheirFilesServed(t *testing.T) {
+	m, _, _ := fixture(t)
+	w := createFixture(t, m, "self-review-proof")
+	if err := os.MkdirAll(outputsPath(w), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(findingsPath(w), []byte(`{"findings": [{"repo": "community", "file": "a.py", "line": 3, "severity": "high", "title": "Wrong total", "detail": "d"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	result, _ := m.SelfReview(w.ID)
+	f := result.Findings[0]
+	if f.Proof != nil {
+		t.Fatal("a proof before Claude wrote one")
+	}
+	if _, err := m.ShowFinding(w.ID, f.ID, "video", ""); err == nil || !strings.Contains(err.Error(), "start Odoo") {
+		t.Fatalf("showed a finding without a server: %v", err)
+	}
+	if _, err := m.ShowFinding(w.ID, "nope", "video", ""); err == nil {
+		t.Fatal("showed an unknown finding")
+	}
+	prompt := findingPrompt(w, f, "a short video (.webm)", "use a  table", 8069)
+	for _, want := range []string{"http://localhost:8069", w.Database, "Wrong total", "community/a.py:3", "The user adds: use a table", outputsPath(w), proofPath(w, f.ID), "record_video_dir"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("prompt misses %q:\n%s", want, prompt)
+		}
+	}
+	for name, data := range map[string]string{"total.webm": "video", "notes.txt": "text", ".hidden.png": "x"} {
+		if err := os.WriteFile(filepath.Join(outputsPath(w), name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("/etc/passwd", filepath.Join(outputsPath(w), "link.png")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(proofPath(w, f.ID), []byte(`{"result": "reproduced", "note": " Total is 0. ", "files": ["total.webm", "../../etc/passwd", "notes.txt", "missing.png", "link.png"]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	result, _ = m.SelfReview(w.ID)
+	p := result.Findings[0].Proof
+	if p == nil || p.Result != "Reproduced" || p.Note != "Total is 0." || len(p.Files) != 1 || p.Files[0] != "total.webm" {
+		t.Fatalf("proof %+v", p)
+	}
+	if file, err := m.ReviewFile(w.ID, "total.webm"); err != nil || file != filepath.Join(outputsPath(w), "total.webm") {
+		t.Fatalf("file %q, %v", file, err)
+	}
+	for _, bad := range []string{"../self-review.json", "notes.txt", ".hidden.png", "link.png", ""} {
+		if _, err := m.ReviewFile(w.ID, bad); err == nil {
+			t.Fatalf("served %q", bad)
+		}
+	}
+	if err := os.WriteFile(proofPath(w, f.ID), []byte(`{"result": "maybe"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if result, _ = m.SelfReview(w.ID); result.Findings[0].Proof.Result != "Could not run" {
+		t.Fatalf("unknown result kept: %+v", result.Findings[0].Proof)
+	}
+}
+
+func TestReviewConversationIsSeparateAndReadOnlyByDefault(t *testing.T) {
+	m, s, _ := fixture(t)
+	record := filepath.Join(t.TempDir(), "args")
+	s.Claude = filepath.Join(t.TempDir(), "claude")
+	if err := os.WriteFile(s.Claude, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > "+record+"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SaveSettings(s); err != nil {
+		t.Fatal(err)
+	}
+	w := createFixture(t, m, "review-conversation")
+	info, err := m.Terminal(w.ID, "review", "", "review it")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	var data []byte
+	for len(data) == 0 && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+		data, _ = os.ReadFile(record)
+	}
+	args := string(data)
+	for _, want := range []string{"--session-id\n" + info.Conversation + "\n", "Write(./review/**)", "Bash(git diff:*)", "--\nreview it\n"} {
+		if !strings.Contains(args, want) {
+			t.Fatalf("arguments miss %q:\n%s", want, args)
+		}
+	}
+	if strings.Contains(args, "Bash(git commit") || strings.Contains(args, "Bash(git push") {
+		t.Fatalf("review may change git:\n%s", args)
+	}
+	if got, _ := m.workspace(w.ID); len(got.Conversations) != 0 {
+		t.Fatalf("review listed with the workspace's conversations: %v", got.Conversations)
+	}
+}
+
+func TestPullRequestCommentsAreReadFromGitHub(t *testing.T) {
+	m, s, _ := fixture(t)
+	w := createFixture(t, m, "task-comments")
+	// The Community clone's base remote is on GitHub.
+	runGit(t, w.Repos[0].Path, "remote", "set-url", w.Repos[0].Remote, "git@github.com:odoo/odoo.git")
+	if _, err := m.PullRequestComments(w.ID); err == nil || !strings.Contains(err.Error(), "token") {
+		t.Fatalf("read without a token: %v", err)
+	}
+	var searched []string
+	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer tok" {
+			rw.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/search/issues":
+			searched = append(searched, r.URL.Query().Get("q"))
+			_, _ = rw.Write([]byte(`{"items": [{"number": 7}, {"number": 8}]}`))
+		case "/graphql":
+			var q struct{ Variables struct{ Number int } }
+			_ = json.NewDecoder(r.Body).Decode(&q)
+			branch := "task-comments"
+			if q.Variables.Number == 8 {
+				branch = "task-comments-other"
+			}
+			_, _ = fmt.Fprintf(rw, `{"data": {"repository": {"pullRequest": {"title": "T", "url": "https://github.com/odoo/odoo/pull/%d", "state": "OPEN", "headRefName": %q,
+				"reviewThreads": {"nodes": [
+					{"isResolved": false, "isOutdated": false, "path": "a.py", "line": 0, "originalLine": 4, "comments": {"nodes": [{"author": {"__typename": "User", "login": "rev"}, "body": "Use sudo here?", "url": "u", "createdAt": "2026-01-01T00:00:00Z", "diffHunk": "@@ x"}]}},
+					{"isResolved": true, "isOutdated": true, "path": "b.py", "line": 2, "comments": {"nodes": [{"author": {"__typename": "Bot", "login": "x"}, "body": "bot"}]}}]},
+				"reviews": {"nodes": [{"author": {"__typename": "User", "login": "rev"}, "body": "Some changes", "state": "CHANGES_REQUESTED", "submittedAt": "2026-01-02T00:00:00Z"}, {"author": {"login": "rev"}, "body": "", "state": "COMMENTED"}]},
+				"comments": {"nodes": [{"author": {"__typename": "User", "login": "robodoo"}, "body": "r+"}, {"author": {"__typename": "User", "login": "me"}, "body": "Done", "createdAt": "2026-01-03T00:00:00Z"}]}}}}}`, q.Variables.Number, branch)
+		default:
+			http.NotFound(rw, r)
+		}
+	}))
+	defer server.Close()
+	old := githubAPI
+	githubAPI = server.URL
+	defer func() { githubAPI = old }()
+	s.GitHubToken = " tok "
+	if err := m.SaveSettings(s); err != nil {
+		t.Fatal(err)
+	}
+	pulls, err := m.PullRequestComments(w.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(searched) != 1 || searched[0] != "repo:odoo/odoo is:pr head:task-comments" {
+		t.Fatalf("searched %q", searched)
+	}
+	// Pull request 8 has another branch, which the search also matched.
+	if len(pulls) != 1 || pulls[0].Number != 7 || pulls[0].Repo != "odoo/odoo" {
+		t.Fatalf("pulls %+v", pulls)
+	}
+	p := pulls[0]
+	if len(p.Threads) != 1 || p.Threads[0].Line != 4 || p.Threads[0].DiffHunk != "@@ x" || p.Threads[0].Comments[0].Author != "rev" {
+		t.Fatalf("threads %+v", p.Threads)
+	}
+	if len(p.Comments) != 2 || p.Comments[0].State != "CHANGES_REQUESTED" || p.Comments[1].Body != "Done" {
+		t.Fatalf("comments %+v", p.Comments)
+	}
+	s.GitHubToken = "bad"
+	_ = m.SaveSettings(s)
+	if _, err = m.PullRequestComments(w.ID); err == nil || !strings.Contains(err.Error(), "refused the token") {
+		t.Fatalf("bad token: %v", err)
+	}
+	s.GitHubToken = "a b"
+	if err = m.SaveSettings(s); err == nil {
+		t.Fatal("a token with a space was saved")
+	}
+}
+
+func TestGitHubRepositoriesFromRemotes(t *testing.T) {
+	for remote, want := range map[string]string{
+		"git@github.com:odoo/odoo.git":           "odoo/odoo",
+		"https://github.com/odoo/enterprise.git": "odoo/enterprise",
+		"https://github.com/odoo-dev/odoo":       "odoo-dev/odoo",
+		"ssh://git@github.com/odoo/upgrade.git":  "odoo/upgrade",
+		"https://gitlab.com/odoo/odoo.git":       "",
+		"/home/me/odoo":                          "",
+	} {
+		if got := githubRepo(remote); got != want {
+			t.Errorf("%s: got %q, want %q", remote, got, want)
+		}
 	}
 }

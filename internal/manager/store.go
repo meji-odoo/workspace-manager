@@ -22,7 +22,8 @@ type Settings struct {
 	Base, Remote, PushRemote, DBHost, DBPort, DBUser, Theme, Modules string
 	// BranchSuffix ends suggested branch names, such as your handle. Accent is a #rrggbb colour or
 	// empty for the default gold; Background is one of backgrounds, shown at BackgroundStrength percent.
-	BranchSuffix, Accent, Background                     string
+	// GitHubToken reads the review comments of the workspaces' pull requests.
+	BranchSuffix, Accent, Background, GitHubToken        string
 	HTTPStart, GeventStart, TextSize, BackgroundStrength int
 	ClaudeArgs, OdooArgs                                 []string
 }
@@ -221,6 +222,9 @@ func (m *Manager) SaveSettings(s Settings) error {
 		return err
 	}
 	if err = cleanAppearance(&s); err != nil {
+		return err
+	}
+	if s.GitHubToken, err = cleanToken(s.GitHubToken); err != nil {
 		return err
 	}
 	m.mutation.Lock()

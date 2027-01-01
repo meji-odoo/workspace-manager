@@ -1,35 +1,65 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { SelfReview } from './selfreview';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { SelfReview, reviewFile } from './selfreview';
+import { AskHost } from './forms';
 import type { Workspace } from './api';
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); localStorage.clear(); });
 
-it('runs the review in a new conversation and sends a finding to the open one to fix', async () => {
+it('runs the review in its own conversation, records a finding and sends it to the workspace conversation to fix', async () => {
   const start = vi.fn().mockResolvedValue('review these changes');
+  const showFinding = vi.fn().mockResolvedValue('show it');
   const finding = { ID: 'f1', Repo: 'community', File: 'a.py', Line: 3, Severity: 'high', Title: 'Missing check', Detail: 'No access check.', Suggestion: 'Add one.' };
   vi.stubGlobal('go', { manager: { Manager: {
     Skills: vi.fn().mockResolvedValue([{ Name: 'my-review', Path: '/s/my-review/SKILL.md' }, { Name: 'odoo-git', Path: '/s/odoo-git/SKILL.md' }]),
     StartSelfReview: start,
     SelfReview: vi.fn().mockResolvedValue({ Ready: true, Updated: '2026-12-29T10:00:00Z', Findings: [finding] }),
+    ShowFinding: showFinding,
   } } });
   const send = vi.fn().mockResolvedValue(undefined);
-  const fresh = vi.fn(async (prompt: () => Promise<string>) => { await prompt(); return true; });
-  render(<SelfReview w={{ ID: 'w1' } as Workspace} active start={fresh} send={send} showClaude={() => {}}/>);
+  const review = vi.fn().mockResolvedValue(undefined);
+  const askReview = vi.fn().mockResolvedValue(undefined);
+  render(<><AskHost/><SelfReview w={{ ID: 'w1', Database: 'db1' } as Workspace} active start={review} ask={askReview} send={send}
+    terminal={() => null} hasTerminal={false} serverRunning/></>);
   // Skills ending with "review" are chosen until you choose others.
   await waitFor(() => expect(screen.getByRole('checkbox', { name: 'my-review' })).toHaveProperty('checked', true));
   expect(screen.getByRole('checkbox', { name: 'odoo-git' })).toHaveProperty('checked', false);
   await screen.findByText('Missing check');
   fireEvent.click(screen.getByRole('button', { name: 'Ask Claude to fix' }));
   expect(send).toHaveBeenCalledWith(expect.stringContaining('community/a.py:3 (high) Missing check'));
+  // A video is asked for in the review conversation, with the note typed in the dialog.
+  fireEvent.click(screen.getByRole('button', { name: 'Record video' }));
+  const dialog = await screen.findByRole('dialog');
+  fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: 'use a table' } });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Record video' }));
+  await waitFor(() => expect(askReview).toHaveBeenCalledWith('show it'));
+  expect(showFinding).toHaveBeenCalledWith('w1', 'f1', 'video', 'use a table');
+  expect(screen.getByRole('button', { name: 'Claude is on it…' })).toHaveProperty('disabled', true);
   fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
   expect(screen.queryByText('Missing check')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Show 1 skipped' }));
   expect(screen.getByRole('button', { name: 'Restore' })).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Run self review' }));
   await waitFor(() => expect(start).toHaveBeenCalledWith('w1', ['my-review']));
-  expect(fresh).toHaveBeenCalledTimes(1);
-  await expect(fresh.mock.results[0].value).resolves.toBe(true);
+  expect(review).toHaveBeenCalledWith('review these changes');
   expect(send).toHaveBeenCalledTimes(1);
+});
+
+it('shows the video and pictures Claude made of a finding', async () => {
+  const finding = { ID: 'f1', Repo: 'community', File: 'a.py', Line: 3, Severity: 'high', Title: 'Missing check', Detail: '', Suggestion: '',
+    Proof: { Result: 'Reproduced', Note: 'The total is wrong.', Updated: '2026-12-29T10:00:00Z', Files: ['total.webm', 'total.png'] } };
+  vi.stubGlobal('go', { manager: { Manager: {
+    Skills: vi.fn().mockResolvedValue([]),
+    SelfReview: vi.fn().mockResolvedValue({ Ready: true, Updated: '2026-12-29T10:00:00Z', Findings: [finding] }),
+  } } });
+  const none = vi.fn();
+  const { container } = render(<SelfReview w={{ ID: 'w 1' } as Workspace} active start={none} ask={none} send={none} terminal={() => null} hasTerminal={false} serverRunning={false}/>);
+  await screen.findByText('Reproduced');
+  expect(screen.getByText('The total is wrong.')).toBeTruthy();
+  expect(container.querySelector('video')?.getAttribute('src')).toBe(reviewFile('w 1', 'total.webm'));
+  expect(reviewFile('w 1', 'total.webm')).toBe('/review-file/w%201/total.webm');
+  expect(screen.getByRole('img', { name: 'total.png' })).toBeTruthy();
+  // Without a running Odoo, Claude cannot show a finding.
+  expect(screen.getByRole('button', { name: 'Record video' })).toHaveProperty('disabled', true);
 });

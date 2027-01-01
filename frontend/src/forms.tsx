@@ -49,7 +49,8 @@ export function AskHost() {
 }
 
 export type MenuItem = { label: string; icon?: IconName; run: () => void; danger?: boolean; disabled?: boolean } | 'separator';
-export function Menu({ items, label = 'More actions', icon = 'more' }: { items: MenuItem[]; label?: string; icon?: IconName }) {
+/** framed gives the trigger the look of a normal button instead of a bare icon. */
+export function Menu({ items, label = 'More actions', icon = 'more', framed = false }: { items: MenuItem[]; label?: string; icon?: IconName; framed?: boolean }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -61,7 +62,7 @@ export function Menu({ items, label = 'More actions', icon = 'more' }: { items: 
     return () => { window.removeEventListener('mousedown', away); window.removeEventListener('keydown', key); };
   }, [open]);
   return <div className="menuRoot" ref={root}>
-    <button type="button" className="iconButton" aria-label={label} title={label} aria-expanded={open} onClick={() => setOpen(!open)}><Icon name={icon}/></button>
+    <button type="button" className={framed ? 'squareButton' : 'iconButton'} aria-label={label} title={label} aria-expanded={open} onClick={() => setOpen(!open)}><Icon name={icon}/></button>
     {open && <div className="menu" role="menu">{items.map((item, i) => item === 'separator'
       ? <hr key={i}/>
       : <button key={item.label} role="menuitem" type="button" disabled={item.disabled} className={item.danger ? 'danger' : ''}
@@ -92,12 +93,15 @@ type Choice = 'local' | 'new' | 'base' | 'skip';
 type Plan = { name: string; info?: BranchInfo; choice: Choice }[];
 const repoLabel: Record<string, string> = { community: 'Community', enterprise: 'Enterprise', upgrade: 'Upgrade' };
 
+/** The base branch of a repository: Upgrade keeps every version on master. */
+export const baseOf = (repo: string, base: string) => repo === 'upgrade' ? 'master' : base;
+
 /** One line per repository: an existing branch is used as is; a missing one is created or replaced by the base version. */
 function BranchPlan({ branch, base, plan, change }: { branch: string; base: string; plan: Plan; change: (name: string, choice: Choice) => void }) {
   const missing = plan.filter(p => !p.info?.Exists);
   return <div className="stack">
     <p>{missing.length === plan.length
-      ? <>The branch <code>{branch}</code> does not exist in any local repository yet. Choose where to create it; the other repositories switch to the <strong>{base}</strong> branch.</>
+      ? <>The branch <code>{branch}</code> does not exist in any local repository yet. Choose where to create it; the other repositories switch to the <strong>{base}</strong> branch{plan.some(p => p.name === 'upgrade') && base !== 'master' ? ' (Upgrade to master, which holds every version)' : ''}.</>
       : <>The branch <code>{branch}</code> is missing in {missing.map(p => repoLabel[p.name]).join(' and ')}. Choose what those repositories should check out.</>}</p>
     <div className="card planList">{plan.map(p => <div className="planRow" key={p.name}>
       <strong>{repoLabel[p.name]}</strong>
@@ -105,7 +109,7 @@ function BranchPlan({ branch, base, plan, change }: { branch: string; base: stri
         ? <div className="stack tight"><span className="status running"><i/>Existing local branch</span>
           <span className="hint">Copied into the workspace with its upstream; the workspace has its own Git, so nothing is shared.</span></div>
         : <Segmented label={repoLabel[p.name] + ' checkout'} value={p.choice} change={v => change(p.name, v)}
-          options={[['new', 'Create ' + branch], ['base', 'Base ' + base], ...(p.name === 'upgrade' ? [['skip', 'Leave out'] as [Choice, string]] : [])]}/>}
+          options={[['new', 'Create ' + branch], ['base', 'Base ' + baseOf(p.name, base)], ...(p.name === 'upgrade' ? [['skip', 'Leave out'] as [Choice, string]] : [])]}/>}
     </div>)}</div>
   </div>;
 }
@@ -225,7 +229,7 @@ export function CreateForm({ state, seed, onCreate, close }: { state: State; see
   </Dialog>;
 }
 
-type Row = { key: keyof Settings; label: string; hint?: string; placeholder?: string; multiline?: boolean };
+type Row = { key: keyof Settings; label: string; hint?: string; placeholder?: string; multiline?: boolean; secret?: boolean };
 const settingCards: { title: string; intro: string; rows: Row[] }[] = [
   { title: 'Odoo repositories', intro: 'Your existing clones. Each workspace gets its own linked worktrees from them, so these folders are never changed.', rows: [
     { key: 'Community', label: 'Community', placeholder: '/home/you/odoo/community', hint: 'Required.' },
@@ -251,6 +255,9 @@ const settingCards: { title: string; intro: string; rows: Row[] }[] = [
     { key: 'Remote', label: 'Base remote', placeholder: 'Detected: odoo, ent or origin', hint: 'Where base branches such as 19.0 are fetched from.' },
     { key: 'PushRemote', label: 'Your fork', placeholder: 'For example odoo-dev', hint: 'Where your task branches are pushed.' },
     { key: 'BranchSuffix', label: 'Branch name ending', placeholder: 'For example meji', hint: 'Ends the branch name suggested for a new workspace, as in master-pos-refund-meji.' },
+  ]},
+  { title: 'GitHub', intro: 'Reads the review comments of your pull requests, for the PR comments section.', rows: [
+    { key: 'GitHubToken', label: 'Token', secret: true, placeholder: 'github_pat_…', hint: 'A fine-grained token with read access to pull requests (public repositories need no other permission). Kept in the app\'s database on this computer and sent only to api.github.com.' },
   ]},
   { title: 'Claude', intro: 'How conversations are started in a workspace.', rows: [
     { key: 'Claude', label: 'Launcher', placeholder: '/path/to/bwrap-claude.sh', hint: 'The program or sandbox wrapper that starts Claude.' },
@@ -279,6 +286,11 @@ export function SettingsPage({ initial: raw, close, saved, preview, picture, pic
   // Theme, colour and background show at once; leaving without saving puts the saved ones back.
   useEffect(() => { preview(value); }, [value, preview]);
   useEffect(() => () => preview(undefined), [preview]);
+  // The theme button of the sidebar saves the theme while this page is open: follow it.
+  useEffect(() => {
+    set(v => ({...v, Theme: raw.Theme}));
+    setInitial(i => ({...i, Theme: raw.Theme}));
+  }, [raw.Theme]);
   const save = async () => {
     busy(true); error(''); setDone(false);
     try {
@@ -294,7 +306,7 @@ export function SettingsPage({ initial: raw, close, saved, preview, picture, pic
       ? <textarea id={id} rows={2} value={(current as string[] | undefined)?.join('\n') ?? ''} onChange={e => set({...value, [row.key]: e.target.value.split('\n')})}/>
       : typeof current === 'number'
         ? <input id={id} type="number" value={current || ''} onChange={e => set({...value, [row.key]: Number(e.target.value)})}/>
-        : <input id={id} spellCheck={false} placeholder={row.placeholder} value={String(current ?? '')} onChange={e => set({...value, [row.key]: e.target.value})}/>;
+        : <input id={id} type={row.secret ? 'password' : undefined} autoComplete={row.secret ? 'off' : undefined} spellCheck={false} placeholder={row.placeholder} value={String(current ?? '')} onChange={e => set({...value, [row.key]: e.target.value})}/>;
     return <div className="settingRow" key={row.key}>
       <label className="settingLabel" htmlFor={id}>{row.label}</label>
       <div className="settingControl">{control}{row.hint && <span className="hint">{row.hint}</span>}</div>

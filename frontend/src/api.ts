@@ -11,7 +11,7 @@ export type Settings = {
   Community: string; Enterprise: string; Upgrade: string; UpgradeUtil: string; Root: string; Python: string; Shell: string;
   Claude: string; Editor: string; Browser: string; Base: string; Remote: string; PushRemote: string;
   DBHost: string; DBPort: string; DBUser: string; Theme: string; Modules: string; HTTPStart: number; GeventStart: number; TextSize: number;
-  BranchSuffix: string; Accent: string; Background: string; BackgroundStrength: number;
+  BranchSuffix: string; Accent: string; Background: string; BackgroundStrength: number; GitHubToken: string;
   ClaudeArgs: string[]; OdooArgs: string[];
 };
 export type State = { Active: string; Settings: Settings; Workspaces: Workspace[]; Templates: Workspace[] };
@@ -26,7 +26,11 @@ export type RecordData = { id?: number; description?: string; display_name?: str
 export type Slot = { build?: RecordData | false; trigger?: { id: number; name: string; purpose?: string }; skipped?: boolean; manual?: boolean };
 export type Report = { URL: string; ID: string; Kind: string; Refreshed: string; CommitVerification: string; Record: RecordData; Parent?: RecordData; RelatedBuild?: RecordData };
 export type Skill = { Name: string; Description: string; Source: 'personal' | 'project' | 'community'; Path: string; Target: string; Editable: boolean };
-export type Finding = { ID: string; Repo: string; File: string; Line: number; Severity: 'critical' | 'high' | 'medium' | 'low'; Title: string; Detail: string; Suggestion: string };
+export type Proof = { Result: 'Reproduced' | 'Not reproduced' | 'Could not run'; Note: string; Updated: string; Files: string[] | null };
+export type Finding = { ID: string; Repo: string; File: string; Line: number; Severity: 'critical' | 'high' | 'medium' | 'low'; Title: string; Detail: string; Suggestion: string; Proof: Proof | null };
+export type PRComment = { Author: string; Body: string; URL: string; Created: string; State: string };
+export type PRThread = { Path: string; DiffHunk: string; Line: number; Resolved: boolean; Outdated: boolean; Comments: PRComment[] | null };
+export type PRComments = { Repo: string; URL: string; Title: string; State: string; Branch: string; Number: number; Threads: PRThread[] | null; Comments: PRComment[] | null };
 export type SelfReviewResult = { Ready: boolean; Updated: string; Findings: Finding[] | null };
 export type Usage = { ID: string; Folder: number; Database: number };
 export type Update = { Current: string; Latest: string; Available: boolean; Installable: boolean; URL: string; Notes: string; Published: string };
@@ -63,6 +67,9 @@ type API = {
   DeleteSkill(path: string): Promise<void>;
   StartSelfReview(id: string, skills: string[]): Promise<string>;
   SelfReview(id: string): Promise<SelfReviewResult>;
+  ShowFinding(id: string, finding: string, kind: string, note: string): Promise<string>;
+  OpenReviewOutput(id: string, name: string): Promise<void>;
+  PullRequestComments(id: string): Promise<PRComments[] | null>;
   SaveBackground(dataURL: string): Promise<void>;
   Background(): Promise<string>;
   Link(id: string, pr: string, runbot: string, tags: string): Promise<void>;

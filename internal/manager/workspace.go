@@ -1,6 +1,7 @@
 package manager
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -50,8 +51,19 @@ func command(ctx context.Context, dir, program string, args ...string) (string, 
 	}
 	return string(out), nil
 }
+
+// git runs git and returns what it printed on stdout, the value callers read. Warnings on stderr,
+// such as "unable to find all commit-graph files" in a shared clone whose source was repacked, are
+// left out, else they would be read as part of a commit hash or a status; they show only in errors.
 func git(ctx context.Context, dir string, args ...string) (string, error) {
-	return command(ctx, dir, "git", args...)
+	c := exec.CommandContext(ctx, "git", args...)
+	c.Dir = dir
+	var stdout, stderr bytes.Buffer
+	c.Stdout, c.Stderr = &stdout, &stderr
+	if err := c.Run(); err != nil {
+		return stdout.String(), fmt.Errorf("git: %w\n%s", err, strings.TrimSpace(stderr.String()+"\n"+stdout.String()))
+	}
+	return stdout.String(), nil
 }
 func allocate(port, start int, used map[int]bool) (int, error) {
 	if port != 0 {
@@ -190,6 +202,9 @@ func (m *Manager) Branches(branch string) ([]BranchInfo, error) {
 	}
 	return result, nil
 }
+
+// upgradeBase is the branch of the Upgrade repository, whatever the Odoo version of the workspace.
+const upgradeBase = "master"
 
 func upgradeUtil(s Settings) string {
 	if s.UpgradeUtil != "" {
@@ -514,6 +529,10 @@ func (m *Manager) Create(w Workspace) (Workspace, error) {
 		}
 		if r.Base == "" && r.Mode != "remote" {
 			r.Base = w.Base
+			// Upgrade keeps the scripts of every version on master: it has no 19.0 or 20.0 branch.
+			if r.Name == "upgrade" {
+				r.Base = upgradeBase
+			}
 		}
 		if r.Mode == "base" {
 			r.Branch = r.Base
