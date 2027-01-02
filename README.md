@@ -59,7 +59,7 @@ Including Upgrade checks that an [upgrade-util](https://github.com/odoo/upgrade-
 | 🔀 **Forward-port conflicts** | With a GitHub token, the forward-ports of your pull requests that stopped on a conflict show in the sidebar, with a desktop notification. One click prepares a workspace on the forward-port branch, with Claude asked to resolve it. |
 | 🖥️ **Terminals** | Tabs for the workspace, each repository, `psql` and the Odoo shell, all with the virtual environment active. Split view, full screen, Ctrl+= / Ctrl+− to zoom. |
 | 🤖 **Claude** | Start, resume or delete conversations inside the workspace, through your sandbox wrapper, with Git working on the worktrees. The CLAUDE.md imports from outside the workspace are allowed without asking. |
-| 🔍 **Self review** | Claude reviews the branch with the skills you tick, in a conversation of its own shown in the section, so the Claude tab keeps going. Each finding can be sent to the workspace's Claude to fix, skipped, or shown on the running Odoo: Claude records a video or takes a screenshot with Playwright and Chrome, and the files appear under the finding. |
+| 🔍 **Self review** | Claude reviews the branch with the skills you tick, in a conversation of its own shown in the section, so the Claude tab keeps going. Each finding can be sent to the workspace's Claude to fix, skipped, or shown on the running Odoo: Claude records a video or takes a screenshot with Playwright and Chrome, and the files appear under the finding, to view in a popup. Record all videos asks for every finding not skipped in one message. |
 | 💬 **PR comments** | With a GitHub token (Settings › GitHub), the review threads, review summaries and conversation of the branch's pull requests, resolved threads hidden. Hand one comment, or all open ones, to Claude to implement. |
 | 🟢 **Runbot** | The latest batch of the branch as coloured build tiles, failing builds opened with their errors, and every past batch on a click. Checks that Runbot tested your current commits. |
 | ➕ **Diff totals** | Lines added and removed since the base version, across all repositories, in the sidebar and the header. |
@@ -129,10 +129,10 @@ make build
 | `make desktop` | Register the launcher and icon for your user, so GNOME shows the app's icon when it runs from `build/bin` |
 | `make test` | Go race tests and Vitest |
 | `make lint` | gofmt, go vet, ESLint and TypeScript |
-| `make package VERSION=0.10.0` | Build the Debian package |
+| `make package VERSION=0.10.1` | Build the Debian package |
 | `make install` / `make uninstall` | Install or remove the package with apt |
 
-Set `OWM_TEST_INITDB=/usr/lib/postgresql/16/bin/initdb` to also run the PostgreSQL tests against a temporary cluster. CI runs lint, tests and packaging on every push; pushing a tag such as `v0.10.0` publishes a release with the `.deb` and its checksum.
+Set `OWM_TEST_INITDB=/usr/lib/postgresql/16/bin/initdb` to also run the PostgreSQL tests against a temporary cluster. CI runs lint, tests and packaging on every push; pushing a tag such as `v0.10.1` publishes a release with the `.deb` and its checksum.
 
 ## Troubleshooting
 

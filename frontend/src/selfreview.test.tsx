@@ -79,3 +79,30 @@ it('shows the video and pictures Claude made of a finding', async () => {
   // Without a running Odoo, Claude cannot show a finding.
   expect(screen.getByRole('button', { name: 'Record video' })).toHaveProperty('disabled', true);
 });
+
+it('records videos of all the findings not skipped in one message', async () => {
+  const make = (id: string, title: string) => ({ ID: id, Repo: 'community', File: 'a.py', Line: 3, Severity: 'high', Title: title, Detail: '', Suggestion: '', Proof: null });
+  const showFindings = vi.fn().mockResolvedValue('show them');
+  vi.stubGlobal('go', { manager: { Manager: {
+    Skills: vi.fn().mockResolvedValue([]),
+    SelfReview: vi.fn().mockResolvedValue({ Ready: true, Updated: '2026-12-29T10:00:00Z', Findings: [make('f1', 'First'), make('f2', 'Second'), make('f3', 'Third')] }),
+    ShowFindings: showFindings,
+  } } });
+  const askReview = vi.fn().mockResolvedValue(undefined);
+  const none = vi.fn();
+  const { rerender } = render(<><AskHost/><SelfReview w={{ ID: 'w1', Database: 'db1' } as Workspace} active start={none} ask={askReview} send={none}
+    terminal={() => null} hasTerminal={false} serverRunning={false}/></>);
+  await screen.findByText('Second');
+  // Without a running Odoo, nothing can be recorded.
+  expect(screen.getByRole('button', { name: 'Record all videos (3)' })).toHaveProperty('disabled', true);
+  rerender(<><AskHost/><SelfReview w={{ ID: 'w1', Database: 'db1' } as Workspace} active start={none} ask={askReview} send={none}
+    terminal={() => null} hasTerminal={false} serverRunning/></>);
+  fireEvent.click(screen.getAllByRole('button', { name: 'Skip' })[1]);
+  fireEvent.click(screen.getByRole('button', { name: 'Record all videos (2)' }));
+  const dialog = await screen.findByRole('dialog');
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Record all videos' }));
+  await waitFor(() => expect(askReview).toHaveBeenCalledWith('show them'));
+  expect(showFindings).toHaveBeenCalledWith('w1', ['f1', 'f3'], 'video', '');
+  expect(screen.getByRole('button', { name: 'Claude is recording…' })).toHaveProperty('disabled', true);
+  expect(screen.getAllByRole('button', { name: 'Claude is on it…' })).toHaveLength(2);
+});
