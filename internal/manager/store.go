@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/creack/pty"
 	_ "github.com/mattn/go-sqlite3"
 )
 
@@ -22,10 +24,11 @@ type Settings struct {
 	Base, Remote, PushRemote, DBHost, DBPort, DBUser, Theme, Modules string
 	// BranchSuffix ends suggested branch names, such as your handle. Accent is a #rrggbb colour or
 	// empty for the default gold; Background is one of backgrounds, shown at BackgroundStrength percent.
-	// GitHubToken reads the review comments of the workspaces' pull requests.
-	BranchSuffix, Accent, Background, GitHubToken        string
-	HTTPStart, GeventStart, TextSize, BackgroundStrength int
-	ClaudeArgs, OdooArgs                                 []string
+	// GitHubToken reads the review comments of the workspaces' pull requests. BackgroundFetch is how
+	// often the base branches are fetched: empty for every 30 minutes, "off", or a number of minutes.
+	BranchSuffix, Accent, Background, GitHubToken, BackgroundFetch string
+	HTTPStart, GeventStart, TextSize, BackgroundStrength           int
+	ClaudeArgs, OdooArgs                                           []string
 }
 
 type Repo struct {
@@ -59,7 +62,23 @@ type Manager struct {
 	terminals map[string]*terminal
 	// ports holds the HTTP and gevent ports of each running server, chosen when it started.
 	ports map[string][2]int
-	emit  func(string, any)
+	// sizes holds the last size the window gave each terminal, for a shell opened later under that key.
+	sizes map[string]pty.Winsize
+	// media serves the videos of self reviews to the window, from MediaAddress.
+	media struct {
+		once    sync.Once
+		address string
+		err     error
+		server  *http.Server
+	}
+	// fetch is the state of the background fetch of the base branches.
+	fetch struct {
+		sync.Mutex
+		last        time.Time
+		report, err string
+		running     bool
+	}
+	emit func(string, any)
 }
 
 func Defaults() Settings {
@@ -111,7 +130,7 @@ func Open(dir string, emit func(string, any)) (*Manager, error) {
 		db.Close()
 		return nil, err
 	}
-	m := &Manager{dir: dir, db: db, lock: lock, emit: emit, processes: map[string]*process{}, terminals: map[string]*terminal{}, ports: map[string][2]int{}}
+	m := &Manager{dir: dir, db: db, lock: lock, emit: emit, processes: map[string]*process{}, terminals: map[string]*terminal{}, ports: map[string][2]int{}, sizes: map[string]pty.Winsize{}}
 	// Interrupted provisioning retains its journal and files for inspection.
 	all, err := m.Snapshot()
 	if err == nil {
@@ -292,6 +311,9 @@ func (m *Manager) event(name string, v any) {
 }
 func (m *Manager) Shutdown() {
 	m.stopServers()
+	if m.media.server != nil {
+		_ = m.media.server.Close()
+	}
 	m.mu.Lock()
 	for _, p := range m.processes {
 		p.stop()

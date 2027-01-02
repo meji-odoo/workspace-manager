@@ -7,6 +7,8 @@ import { Backdrop, hasBackdrop, useAccent, usePicture } from './appearance';
 import { DiskUsageDialog, Palette, type Command } from './palette';
 import { SelfReview } from './selfreview';
 import { PullRequestComments } from './prcomments';
+import { SidebarResizer, useSidebar } from './sidebar';
+import { ChangedModules, ForwardPorts, UpdateFromBase, forwardPortSeed, useForwardPorts } from './automation';
 import { SkillsPage } from './skills';
 import { Runbot } from './runbot';
 import { TerminalPanel, altDigit, terminalEvents } from './terminals';
@@ -62,7 +64,6 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
   const [tags,setTags] = useState(w.TestTags);
   const [modules,setModules] = useState(w.Modules);
   const [backup,setBackup] = useState('');
-  const [dbConfirm,setDBConfirm] = useState('');
   const [status,setStatus] = useState<Status>();
   const [serverError,setServerError] = useState(false);
   const [output,setOutput] = useState('');
@@ -146,17 +147,25 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
   };
   const action = (label: string, fn: () => Promise<unknown>, disabled = false, className = '') =>
     <button className={className} disabled={disabled || !!pending} onClick={() => void act(label,fn)}>{label}</button>;
-  const server = async (mode: string) => {
+  // modules: updated (-u) as Odoo starts. show: switch to the server's terminal.
+  const server = async (mode: string, modules = '', show = true) => {
     setServerError(false);
     if (mode !== 'start') stopping.current = true;
-    if (mode !== 'stop') {select('Terminal');setSession(w.ID + ':server');}
+    if (mode !== 'stop' && show) {select('Terminal');setSession(w.ID + ':server');}
     if (mode !== 'start') await api().Stop(w.ID,'server');
-    if (mode !== 'stop') await api().Start(w.ID,'server','');
+    if (mode !== 'stop') await api().Start(w.ID,'server',modules);
     const now = await api().ServerStatus(w.ID,'server');
     if (mode !== 'stop') stopping.current = false; // started again: a later stop is Odoo's own
     setStatus(now); updateBadge('server',now.Running ? 'Running' : 'Stopped');
   };
   const run = (label: string, fn: () => Promise<unknown>) => () => void act(label, fn);
+  const restartUpdating = (modules: string) => server(status?.Running ? 'restart' : 'start', modules, false);
+  const dropDatabase = async () => {
+    stopping.current = true; // the server stops for the drop: no "Odoo stopped" notification
+    const result = await api().Database(w.ID,'drop','','');
+    await changed();
+    return result;
+  };
   const openOdoo = (debug = '') => void act(debug ? 'Opening Odoo in debug mode' : 'Opening Odoo', () => api().OpenOdoo(w.ID, debug));
   const serverTerm: Term = {Key: w.ID + ':server', Kind: 'server', Conversation: ''};
   // The Odoo server is always the first tab of Terminal, so Start Odoo can show it and breakpoints can be answered there.
@@ -226,6 +235,15 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
     { label: 'New terminal', keys: 'Ctrl+Shift+T', run: run('Opening terminal', () => launch('workspace')) },
     ...sections.map(item => ({ label: 'Show ' + item, keys: ({Claude: 'Alt+C', Git: 'Alt+G'} as Record<string, string>)[item], run: () => select(item) })),
     { label: 'Fetch base branches', run: () => {select('Git');void act('Fetch base branches', async () => {const result = await api().FetchBase(w.ID);diffChanged();return result;});} },
+    ...(ready ? [
+      { label: 'Update from base', run: () => select('Git') },
+      { label: (status?.Running ? 'Restart' : 'Start') + ' Odoo updating the changed modules', run: run('Updating modules', async () => {
+        const modules = (await api().ChangedModules(w.ID)) ?? [];
+        if (!modules.length) return 'No module changed in this workspace.';
+        await server(status?.Running ? 'restart' : 'start', modules.join(','));
+      }) },
+      { label: 'Drop database ' + w.Database, run: run('Dropping database', dropDatabase) },
+    ] : []),
     ...(w.TestTags ? [{ label: 'Run tests ' + w.TestTags, run: () => void act('Run tests', async () => {await api().Start(w.ID,'test',w.TestTags);select('Tests');}) }] : []),
     ...toolsMenu.flatMap(item => item === 'separator' || item.disabled ? [] : [{ label: item.label.replace(/…$/, ''), run: item.run }]),
   ].map(c => ({ ...c, group: w.Name }));
@@ -286,7 +304,7 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
         <button className="ghost" onClick={() => close(claude)}><Icon name="close" size={14}/>End conversation</button>
       </div>}
       {section === 'Terminal' && <div className="row wrap terminalTabs">
-        {matching.map((t,i) => <div className={'terminalTab' + (chosen?.Key === t.Key ? ' on' : '') + (activity[t.Key] ? ' ' + activity[t.Key] : '')} key={t.Key}
+        {matching.map((t,i) => <div className={'terminalTab' + (chosen?.Key === t.Key ? ' on' : '') + (activity[t.Key] ? ' tab-' + activity[t.Key] : '')} key={t.Key}
           onAuxClick={e => { if (e.button === 1 && t !== serverTerm) { e.preventDefault(); close(t); } }}>{t === serverTerm
           ? <button title="Alt+0" onClick={() => setSession(t.Key)}><span className={'status ' + state}><i/></span>Odoo server</button>
           : <><button title={(i <= 9 ? 'Alt+' + i + ' · ' : '') + 'double-click to rename, middle-click to close' + (activity[t.Key] === 'exited' ? ' · ended' : activity[t.Key] ? ' · new output' : '')}
@@ -315,6 +333,7 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
         <section className="card panel"><h3>Base branches</h3>
           <p className="hint">Fetches the base branch of every repository ({w.Repos.map(r => r.Name + ' ' + (r.Base || w.Base)).join(', ')}) from its remote, and fast-forwards the local branch of that name when it has no commits or changes of its own.</p>
           <div className="row">{action('Fetch base branches',async () => {const result = await api().FetchBase(w.ID);diffChanged();return result;})}</div></section>
+        <UpdateFromBase w={w} running={!!status?.Running} restart={restartUpdating} send={prompt => launch('claude','',prompt)} changed={diffChanged}/>
         <section className="card panel"><h3>Change</h3>
           <Field label="File path or commit message"><input value={gitValue} onChange={e => setGitValue(e.target.value)}/></Field>
           <div className="row wrap">{(['stage','unstage','commit','push','pr-create'] as const).map(op => <span key={op}>{action(op,async () => {
@@ -335,11 +354,12 @@ function WorkspaceView({ w, visible, changed, startTerminal, terms, closeTermina
           <p className="hint">Odoo starts on the first ports of Settings (8069 and 8072 by default) when they are free, so the running workspace keeps the same address. These ports are used when they are busy.</p>
           <div className="row align-end"><Field label="HTTP port"><input type="number" value={http || ''} onChange={e => setHTTP(Number(e.target.value))}/></Field><Field label="Gevent port"><input type="number" value={gevent || ''} onChange={e => setGevent(Number(e.target.value))}/></Field>
             {action('Save ports',async () => {await api().Ports(w.ID,http,gevent);await changed();})}</div></section>
-        {w.DBManaged && <section className="card panel dangerZone"><h3>Drop database</h3>
-          <div className="row align-end"><Field label="Type the database name to drop it"><input value={dbConfirm} onChange={e => setDBConfirm(e.target.value)}/></Field>
-            {action('Drop database',async () => {if (!await confirmAction({title: 'Drop ' + w.Database + '?', message: 'The database is deleted permanently. Its filestore stays in the workspace folder.', confirm: 'Drop database', danger: true})) return; const result = await api().Database(w.ID,'drop','',dbConfirm);await changed();return result;},dbConfirm !== w.Database,'danger')}</div></section>}
+        <section className="card panel dangerZone"><h3>Drop database</h3>
+          <p className="hint">Drops {w.Database} at once: Odoo and running jobs are stopped and other connections are closed. The filestore stays in the workspace folder; the next start of Odoo creates a new database.</p>
+          <div className="row">{action('Drop database',dropDatabase,false,'danger')}</div></section>
       </div>}
       {section === 'Tests' && <div className="stack">
+        <ChangedModules w={w} active={visible && section === 'Tests'} running={!!status?.Running} test={setTags} upgrade={setModules} restart={restartUpdating}/>
         <section className="card panel"><h3>Run tests</h3>
           <Field label="Odoo test tags"><input placeholder="/point_of_sale:TestPointOfSale.test_refund" value={tags} onChange={e => setTags(e.target.value)}/></Field>
           <div className="row wrap">{action('Run tests',async () => {await api().Link(w.ID,w.PR,w.RunbotURL,tags);await changed();await api().Start(w.ID,'test',tags);select('Tests');},false,'primary')}
@@ -378,6 +398,12 @@ function App() {
   const workspaceCommands = useRef<{ id: string; list: Command[] }>(undefined);
   const { update, check: checkUpdate } = useUpdate();
   const searchBox = useRef<HTMLInputElement>(null);
+  const sidebar = useSidebar();
+  // Shows the sidebar if hidden, then puts the cursor in its search box.
+  const findWorkspace = () => {
+    sidebar.setHidden(false);
+    window.setTimeout(() => {searchBox.current?.focus();searchBox.current?.select();});
+  };
   // Sidebar drag and drop: the workspace dragged, and where it would land.
   const [dragged,setDragged] = useState<string>();
   const [dropAt,setDropAt] = useState<{ id: string; after: boolean }>();
@@ -412,8 +438,12 @@ function App() {
     const all = () => readyIDs.split(',').forEach(loadDiff);
     all();
     const timer = window.setInterval(all, 30000);
-    return () => window.clearInterval(timer);
+    // The background fetch moved the base branches: "behind base" counts change.
+    const off = window.runtime ? listen('fetched', all) : () => {};
+    return () => {window.clearInterval(timer);off();};
   }, [readyIDs]);
+  const forwardPorts = useForwardPorts(!!state?.Settings.GitHubToken);
+  const openPorts = forwardPorts.filter(p => !state?.Workspaces.some(w => w.PR === p.URL));
   const attempt = async (fn: () => Promise<unknown>) => {
     error('');
     try {await fn();} catch(e) {error(String(e));}
@@ -425,6 +455,11 @@ function App() {
     if (!window.go || !window.runtime) {error('Launch the Wails desktop application to connect to local tools.');return () => media?.removeEventListener('change', change);}
     const off = terminalEvents();
     const unprogress = listen<string>('progress',setProgress);
+    // Claude switched conversation inside its terminal (/resume, /clear): show and list the new one.
+    const unconversation = listen<Term>('conversation', info => {
+      setTerms(old => Object.fromEntries(Object.entries(old).map(([id, list]) => [id, list.map(t => t.Key === info.Key ? {...t, Conversation: info.Conversation} : t)])));
+      void api().Snapshot().then(setState).catch(() => {});
+    });
     void attempt(async () => {
       const snapshot = await api().Snapshot();
       setState(snapshot);
@@ -433,9 +468,10 @@ function App() {
     const key = (e: KeyboardEvent) => {
       if (e.ctrlKey && e.shiftKey && e.code === 'KeyN') {e.preventDefault();setSeed(undefined);setModal('create');}
       if (e.ctrlKey && e.code === 'Comma') {e.preventDefault();showSkills(false);showSettings(true);}
+      if (e.ctrlKey && e.shiftKey && !e.altKey && e.code === 'KeyB') {e.preventDefault();sidebar.toggle();}
     };
     window.addEventListener('keydown',key);
-    return () => {off();unprogress();window.removeEventListener('keydown',key);media?.removeEventListener('change', change);};
+    return () => {off();unprogress();unconversation();window.removeEventListener('keydown',key);media?.removeEventListener('change', change);};
   }, []);
   const look = preview ?? state?.Settings;
   const theme = themeOf(look);
@@ -474,8 +510,7 @@ function App() {
         openPalette();
       } else if (e.code === 'KeyK' && (e.shiftKey || !(e.target as Element | null)?.closest?.('.xterm'))) {
         e.preventDefault();
-        searchBox.current?.focus();
-        searchBox.current?.select();
+        findWorkspace();
       }
     };
     window.addEventListener('keydown',key);
@@ -503,7 +538,8 @@ function App() {
       ...shown,
       ...byPosition(state.Workspaces.filter(w => !w.Archived && w.ID !== current?.ID)).map(w => ({ group: 'Go to', label: w.Name + (w.Task ? ' · ' + w.Task : ''), run: () => select(w) })),
       { group: 'App', label: 'New workspace', keys: 'Ctrl+Shift+N', run: () => openCreate() },
-      { group: 'App', label: 'Find a workspace', keys: 'Ctrl+K', run: () => {searchBox.current?.focus();searchBox.current?.select();} },
+      { group: 'App', label: 'Find a workspace', keys: 'Ctrl+K', run: findWorkspace },
+      { group: 'App', label: sidebar.hidden ? 'Show the sidebar' : 'Hide the sidebar', keys: 'Ctrl+Shift+B', run: sidebar.toggle },
       { group: 'App', label: 'Disk usage', run: () => setModal('disk') },
       { group: 'App', label: 'Templates', run: () => setModal('templates') },
       { group: 'App', label: 'Skills', run: openSkills },
@@ -542,10 +578,12 @@ function App() {
     { label: 'Archive', run: () => void attempt(() => tab(w.ID,'archive')) },
     { label: 'Remove workspace…', danger: true, run: () => {setDeleting(w);setUnsaved('');} },
   ];
-  return <div className={'app' + (hasBackdrop(look, picture) ? ' hasBackdrop' : '')}>
+  return <div className={'app' + (hasBackdrop(look, picture) ? ' hasBackdrop' : '') + (sidebar.hidden ? ' sidebarHidden' : '')} style={sidebar.style}>
     {look && <Backdrop settings={look} picture={picture}/>}
-    <aside className="sidebar">
-      <div className="brand"><Mark/><div><strong>Workspaces</strong><small>Odoo Workspace Manager{version && <> · <button className="linkButton" title="Check for updates" onClick={checkForUpdate}>{version}</button></>}</small></div></div>
+    {sidebar.hidden && <button className="iconButton showSidebar" aria-label="Show the sidebar" title="Show the sidebar (Ctrl+Shift+B)" onClick={() => sidebar.setHidden(false)}><Icon name="sidebar"/></button>}
+    <aside className="sidebar" hidden={sidebar.hidden}>
+      <div className="brand"><Mark/><div className="grow"><strong>Workspaces</strong><small>Odoo Workspace Manager{version && <> · <button className="linkButton" title="Check for updates" onClick={checkForUpdate}>{version}</button></>}</small></div>
+        <button className="iconButton small hideSidebar" aria-label="Hide the sidebar" title="Hide the sidebar (Ctrl+Shift+B)" onClick={() => sidebar.setHidden(true)}><Icon name="sidebar" size={16}/></button></div>
       <div className="row searchRow">
         <label className="search"><Icon name="search"/><input ref={searchBox} aria-label="Search workspaces" placeholder="Find a workspace (Ctrl+K)" value={search} onChange={e => setSearch(e.target.value)}
           onKeyDown={e => {
@@ -557,6 +595,7 @@ function App() {
         <button className="primary square" disabled={!state} aria-label="New workspace" title="New workspace (Ctrl+Shift+N)" onClick={() => openCreate()}><Icon name="plus"/></button>
       </div>
       <nav className="workspaceList" aria-label="Workspaces">
+        <ForwardPorts ports={openPorts} open={p => openCreate(forwardPortSeed(p))}/>
         {groups.filter(([,list]) => list.length).map(([title,list]) => <section key={title}>
           <h3 className="row spread"><span>{title}</span><span>{list.length}</span></h3>
           {list.map(w => {
@@ -595,6 +634,7 @@ function App() {
         {update?.Available && <button className="square updateButton" onClick={() => setModal('update')} title={'Update to version ' + update.Latest} aria-label={'Update to version ' + update.Latest}><Icon name="download"/></button>}
         <button className="square" disabled={!state} onClick={toggleTheme} title={dark ? 'Switch to light theme' : 'Switch to dark theme'} aria-label="Toggle theme"><Icon name={dark ? 'moon' : 'sun'}/></button>
       </footer>
+      <SidebarResizer width={sidebar.width} resize={sidebar.resize}/>
     </aside>
     <main>
       {problem && <div role="alert" className="banner error"><pre>{problem}</pre><button className="iconButton" aria-label="Dismiss" onClick={() => error('')}><Icon name="close"/></button></div>}

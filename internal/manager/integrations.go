@@ -16,19 +16,29 @@ import (
 	"time"
 )
 
-var prPath = regexp.MustCompile(`^/([a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+)/pull/([1-9][0-9]*)/?$`)
+// prPath also takes the pages of a pull request (…/pull/123/files, /commits, /checks), as copied from the browser.
+var prPath = regexp.MustCompile(`^/([a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+)/pull/([1-9][0-9]*)(?:/(?:files|commits|checks)(?:/[0-9a-fA-F]*)?)?/?$`)
 
 // taskID is an odoo.com project task id, as typed in the Task ID field.
 var taskID = regexp.MustCompile(`^[1-9][0-9]*$`)
 
 func pullURL(raw string) (string, string, error) {
-	u, err := url.Parse(raw)
+	u, err := url.Parse(strings.TrimSpace(raw))
 	if err == nil && u.Scheme == "https" && u.Host == "github.com" && u.User == nil {
 		if match := prPath.FindStringSubmatch(u.Path); match != nil {
 			return match[1], match[2], nil
 		}
 	}
-	return "", "", errors.New("provide a GitHub pull request URL")
+	return "", "", errors.New("provide a GitHub pull request URL, such as https://github.com/odoo/odoo/pull/123")
+}
+
+// cleanPullURL is the pull request's own address, without the page (files, commits) or anchor it was copied from.
+func cleanPullURL(raw string) (string, error) {
+	repo, num, err := pullURL(raw)
+	if err != nil {
+		return "", err
+	}
+	return "https://github.com/" + repo + "/pull/" + num, nil
 }
 
 var fields = "title,body,url,headRefName,headRefOid,baseRefName,headRepositoryOwner,state,reviewDecision,statusCheckRollup,comments,reviews"
@@ -56,7 +66,7 @@ func (m *Manager) Link(id, pr, runbot, tags string) error {
 		return err
 	}
 	if pr != "" {
-		if _, _, err = pullURL(pr); err != nil {
+		if pr, err = cleanPullURL(pr); err != nil {
 			return err
 		}
 	}

@@ -52,14 +52,30 @@ it('shows the video and pictures Claude made of a finding', async () => {
   vi.stubGlobal('go', { manager: { Manager: {
     Skills: vi.fn().mockResolvedValue([]),
     SelfReview: vi.fn().mockResolvedValue({ Ready: true, Updated: '2026-12-29T10:00:00Z', Findings: [finding] }),
+    MediaAddress: vi.fn().mockResolvedValue('http://127.0.0.1:5/secret'),
   } } });
   const none = vi.fn();
   const { container } = render(<SelfReview w={{ ID: 'w 1' } as Workspace} active start={none} ask={none} send={none} terminal={() => null} hasTerminal={false} serverRunning={false}/>);
   await screen.findByText('Reproduced');
   expect(screen.getByText('The total is wrong.')).toBeTruthy();
-  expect(container.querySelector('video')?.getAttribute('src')).toBe(reviewFile('w 1', 'total.webm'));
+  // Videos come from the local media server, pictures from the window's own address.
+  await waitFor(() => expect(container.querySelector('video')?.getAttribute('src')).toBe('http://127.0.0.1:5/secret' + reviewFile('w 1', 'total.webm')));
   expect(reviewFile('w 1', 'total.webm')).toBe('/review-file/w%201/total.webm');
-  expect(screen.getByRole('img', { name: 'total.png' })).toBeTruthy();
+  expect(screen.getByRole('img', { name: 'total.png' }).getAttribute('src')).toBe('/review-file/w%201/total.png');
+  // They open in a popup; the arrow keys and the buttons go through them.
+  fireEvent.click(screen.getByRole('button', { name: 'View total.webm' }));
+  let viewer = screen.getByRole('dialog', { name: 'total.webm' });
+  expect(viewer.querySelector('video')?.autoplay).toBe(true);
+  expect(within(viewer).getByText('1 / 2')).toBeTruthy();
+  fireEvent.keyDown(window, { key: 'ArrowRight' });
+  viewer = screen.getByRole('dialog', { name: 'total.png' });
+  expect(within(viewer).getByRole('img', { name: 'total.png' })).toBeTruthy();
+  fireEvent.click(within(viewer).getByRole('button', { name: 'Next' }));
+  expect(screen.getByRole('dialog', { name: 'total.webm' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Previous' }));
+  expect(screen.getByRole('dialog', { name: 'total.png' })).toBeTruthy();
+  fireEvent.keyDown(window, { key: 'Escape' });
+  expect(screen.queryByRole('dialog')).toBeNull();
   // Without a running Odoo, Claude cannot show a finding.
   expect(screen.getByRole('button', { name: 'Record video' })).toHaveProperty('disabled', true);
 });

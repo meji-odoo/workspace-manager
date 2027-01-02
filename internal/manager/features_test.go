@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -320,5 +321,78 @@ func TestGitHubRepositoriesFromRemotes(t *testing.T) {
 		if got := githubRepo(remote); got != want {
 			t.Errorf("%s: got %q, want %q", remote, got, want)
 		}
+	}
+}
+
+func TestClaudeTerminalFollowsTheConversationSwitchedTo(t *testing.T) {
+	m, s, _ := fixture(t)
+	record := filepath.Join(t.TempDir(), "args")
+	s.Claude = filepath.Join(t.TempDir(), "claude")
+	// Like Claude with the session hook: says its first conversation, then another one after /resume.
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + record + "\n" +
+		"echo '{\"session_id\": \"'\"$(echo \"$@\" | sed 's/.*--session-id \\([^ ]*\\).*/\\1/')\"'\", \"source\": \"startup\"}' > \"$OWM_SESSION_FILE\"\n" +
+		"sleep 2\necho '{\"session_id\": \"11111111-2222-3333-4444-555555555555\", \"source\": \"resume\"}' > \"$OWM_SESSION_FILE\"\nexec sleep 30\n"
+	if err := os.WriteFile(s.Claude, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SaveSettings(s); err != nil {
+		t.Fatal(err)
+	}
+	events := make(chan TerminalInfo, 4)
+	m.emit = func(name string, v any) {
+		if info, ok := v.(TerminalInfo); ok && name == "conversation" {
+			events <- info
+		}
+	}
+	w := createFixture(t, m, "follow-conversation")
+	info, err := m.Terminal(w.ID, "claude", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.TerminalClose(info.Key)
+	select {
+	case got := <-events:
+		if got.Key != info.Key || got.Conversation != "11111111-2222-3333-4444-555555555555" {
+			t.Fatalf("event %+v", got)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the switch was not noticed")
+	}
+	data, _ := os.ReadFile(record)
+	if !strings.Contains(string(data), "--settings\n"+sessionHook+"\n") {
+		t.Fatalf("no session hook in:\n%s", data)
+	}
+	got, _ := m.workspace(w.ID)
+	if len(got.Conversations) != 2 || got.Conversations[0] != info.Conversation || got.Conversations[1] != "11111111-2222-3333-4444-555555555555" {
+		t.Fatalf("conversations %v", got.Conversations)
+	}
+	// The one in use cannot be deleted; the one left can.
+	if err = m.DeleteConversation(w.ID, "11111111-2222-3333-4444-555555555555"); err == nil {
+		t.Fatal("deleted the open conversation")
+	}
+	if err = m.DeleteConversation(w.ID, info.Conversation); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSessionHookWritesWhatClaudeSays(t *testing.T) {
+	var settings struct {
+		Hooks map[string][]struct {
+			Hooks []struct{ Type, Command string }
+		}
+	}
+	if err := json.Unmarshal([]byte(sessionHook), &settings); err != nil {
+		t.Fatal(err)
+	}
+	hook := settings.Hooks["SessionStart"][0].Hooks[0]
+	file := filepath.Join(t.TempDir(), "session.json")
+	c := exec.Command("sh", "-c", hook.Command)
+	c.Env = append(os.Environ(), "OWM_SESSION_FILE="+file)
+	c.Stdin = strings.NewReader(`{"session_id": "abc12345-x"}`)
+	if out, err := c.CombinedOutput(); err != nil || hook.Type != "command" {
+		t.Fatalf("%s: %v %s", hook.Type, err, out)
+	}
+	if data, _ := os.ReadFile(file); string(data) != `{"session_id": "abc12345-x"}` {
+		t.Fatalf("wrote %q", data)
 	}
 }

@@ -19,6 +19,9 @@ import (
 // githubAPI is GitHub's API; tests point it to a local server.
 var githubAPI = "https://api.github.com"
 
+// githubGit is where pull requests are fetched from, as githubGit + "odoo/odoo.git"; tests use a local folder.
+var githubGit = "https://github.com/"
+
 var githubClient = &http.Client{Timeout: 30 * time.Second}
 
 // PRComment is one comment of a pull request: in a review thread, a review's summary, or the conversation.

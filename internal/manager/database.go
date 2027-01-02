@@ -136,13 +136,14 @@ func (m *Manager) Database(id, action, path, confirmation string) (string, error
 		}
 		return path, copyStore(filestore(w), filepath.Join(path, "filestore"))
 	case "drop":
-		if !w.DBManaged || confirmation != w.Database {
-			return "", errors.New("dropping requires an app-created database and its exact name")
+		// At once: the server and the job using the database are stopped, and --force closes the
+		// other connections (psql, a debugger).
+		for _, kind := range []string{"server", "job"} {
+			if err = m.Stop(id, kind); err != nil {
+				return "", fmt.Errorf("stop the %s before dropping the database: %w", kind, err)
+			}
 		}
-		if m.active(id) {
-			return "", errors.New("close workspace processes before dropping the database")
-		}
-		if _, err = pg(ctx, s, "dropdb", "--", w.Database); err != nil {
+		if _, err = pg(ctx, s, "dropdb", "--if-exists", "--force", "--", w.Database); err != nil {
 			return "", err
 		}
 		w.DBManaged = false

@@ -221,6 +221,13 @@ func odooCommandFor(w Workspace, s Settings, action, value string, initialized b
 				modules = "base"
 			}
 			args = append(args, "-i", modules)
+		} else if value != "" {
+			// Modules to update as the server starts, after the code changed under them.
+			modules, err := cleanModules(value)
+			if err != nil {
+				return nil, err
+			}
+			args = append(args, "-u", modules)
 		}
 	case "test":
 		if value == "" {
@@ -527,6 +534,7 @@ func (m *Manager) Terminal(id, kind, target, prompt string) (TerminalInfo, error
 	info := TerminalInfo{Key: id + ":" + newID(), Kind: kind}
 	dir := w.Path
 	var args, env []string
+	sessionFile := ""
 	switch kind {
 	case "workspace", "community", "enterprise", "upgrade":
 		if kind != "workspace" {
@@ -597,6 +605,16 @@ func (m *Manager) Terminal(id, kind, target, prompt string) (TerminalInfo, error
 			info.Conversation = newID()
 			args = append(args, "--session-id", info.Conversation)
 		}
+		if kind == "claude" && !slices.ContainsFunc(s.ClaudeArgs, func(a string) bool { return a == "--settings" || strings.HasPrefix(a, "--settings=") }) {
+			// Claude tells which conversation it is in each time one starts, also after /resume or
+			// /clear inside it, so the workspace follows the one you switched to.
+			sessionFile = filepath.Join(w.Path, ".owm", "claude-"+strings.TrimPrefix(info.Key, id+":")+".json")
+			if err = os.MkdirAll(filepath.Dir(sessionFile), 0700); err != nil {
+				return info, err
+			}
+			args = append(args, "--settings", sessionHook)
+			env = append(env, "OWM_SESSION_FILE="+sessionFile)
+		}
 		if prompt != "" {
 			args = append(args, "--", prompt)
 		}
@@ -640,6 +658,9 @@ func (m *Manager) Terminal(id, kind, target, prompt string) (TerminalInfo, error
 		m.mu.Unlock()
 		m.event("terminal", TerminalEvent{Key: info.Key, Exited: true})
 	}()
+	if sessionFile != "" {
+		go m.followConversation(id, info.Key, sessionFile, t)
+	}
 	if kind == "claude" && target == "" {
 		w.Conversations = append(w.Conversations, info.Conversation)
 		if err = m.save("workspace", id, w); err != nil {
@@ -654,6 +675,16 @@ func (m *Manager) TerminalInput(key, data string) error {
 	t := m.terminals[key]
 	m.mu.Unlock()
 	if t == nil {
+		if id, ok := strings.CutSuffix(key, ":server"); ok {
+			// The Odoo server tab is always shown, but its shell opens with Start Odoo and closes
+			// on exit: typing there opens it again instead of going nowhere.
+			var err error
+			if t, err = m.serverShell(id); err != nil {
+				return err
+			}
+		}
+	}
+	if t == nil {
 		return errors.New("terminal has exited")
 	}
 	_, err := io.WriteString(t.file, data)
@@ -664,6 +695,7 @@ func (m *Manager) TerminalResize(key string, rows, cols int) error {
 		return errors.New("invalid terminal dimensions")
 	}
 	m.mu.Lock()
+	m.sizes[key] = pty.Winsize{Rows: uint16(rows), Cols: uint16(cols)}
 	t := m.terminals[key]
 	m.mu.Unlock()
 	if t == nil {
