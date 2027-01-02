@@ -304,3 +304,31 @@ func TestReviewVideosAreServedLocallyWithRanges(t *testing.T) {
 		}
 	}
 }
+
+func TestAllFindingsAreShownInOneMessage(t *testing.T) {
+	m, _, _ := fixture(t)
+	w := createFixture(t, m, "show-all")
+	writeFile(t, findingsPath(w), `{"findings": [{"repo": "community", "file": "a.py", "line": 3, "severity": "high", "title": "Wrong total", "detail": "d1"},
+		{"repo": "enterprise", "file": "b.js", "severity": "low", "title": "Bad label", "detail": "d2", "suggestion": "rename"}]}`)
+	result, _ := m.SelfReview(w.ID)
+	a, b := result.Findings[0], result.Findings[1]
+	if _, err := m.ShowFindings(w.ID, nil, "video", ""); err == nil {
+		t.Fatal("no finding accepted")
+	}
+	if _, err := m.ShowFindings(w.ID, []string{a.ID, "nope"}, "video", ""); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("unknown finding: %v", err)
+	}
+	if _, err := m.ShowFindings(w.ID, []string{a.ID, b.ID}, "video", ""); err == nil || !strings.Contains(err.Error(), "start Odoo") {
+		t.Fatalf("without a server: %v", err)
+	}
+	prompt := findingsPrompt(w, []Finding{a, b}, "a short video (.webm)", "use a table", 8069)
+	for _, want := range []string{"Show these 2 findings", "1. Finding (high) at community/a.py:3: Wrong total", "2. Finding (low) at enterprise/b.js: Bad label", "Suggested fix: rename",
+		"Its proof file: " + proofPath(w, a.ID), "Its proof file: " + proofPath(w, b.ID), "before going to the next one", "does not stop the next findings", "The user adds: use a table"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("prompt misses %q:\n%s", want, prompt)
+		}
+	}
+	if one := findingPrompt(w, a, "a screenshot", "", 8069); !strings.Contains(one, "Show one finding") || !strings.Contains(one, "try no other finding") || strings.Contains(one, "1. Finding") {
+		t.Fatalf("single prompt:\n%s", one)
+	}
+}

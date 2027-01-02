@@ -71,6 +71,7 @@ type API = {
   StartSelfReview(id: string, skills: string[]): Promise<string>;
   SelfReview(id: string): Promise<SelfReviewResult>;
   ShowFinding(id: string, finding: string, kind: string, note: string): Promise<string>;
+  ShowFindings(id: string, findings: string[], kind: string, note: string): Promise<string>;
   OpenReviewOutput(id: string, name: string): Promise<void>;
   MediaAddress(): Promise<string>;
   PullRequestComments(id: string): Promise<PRComments[] | null>;

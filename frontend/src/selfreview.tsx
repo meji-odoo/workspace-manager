@@ -113,13 +113,28 @@ export function SelfReview({ w, active, start, ask: askReview, send, terminal, h
       await askReview(prompt);
     } catch (e) { setProblem(String(e)); setShowing(old => old.filter(id => id !== f.ID)); }
   };
+  // One message for every finding not skipped: Claude records them one after the other.
+  const showAll = async (list: Finding[]) => {
+    setProblem('');
+    const note = await ask({ title: `Record videos of ${list.length} findings`, input: true, optional: true, value: '',
+      message: 'Claude does the steps of each finding on your running Odoo, one after the other, and records a video of each. It can create records, such as orders, in the database ' + w.Database + '. Each video shows under its finding as soon as it is done. Anything it should know? (optional)',
+      placeholder: 'For example: use the restaurant shop, with a table', confirm: 'Record all videos' });
+    if (note === null) return;
+    const ids = list.map(f => f.ID);
+    try {
+      const prompt = await api().ShowFindings(w.ID, ids, 'video', note);
+      setResult(old => old && { ...old, Findings: old.Findings?.map(x => ids.includes(x.ID) ? { ...x, Proof: null } : x) ?? null });
+      setShowing(old => [...old.filter(id => !ids.includes(id)), ...ids]);
+      await askReview(prompt);
+    } catch (e) { setProblem(String(e)); setShowing(old => old.filter(id => !ids.includes(id))); }
+  };
   const findings = result?.Findings ?? [];
   const open = findings.filter(f => !skipped.includes(f.ID));
   const shown = showSkipped ? findings : open;
   return <div className="stack selfReview">
     <div className="row">
       <Segmented label="Self review view" value={view} options={[['findings', 'Findings'], ['claude', 'Claude review']]} change={setView}/>
-      {waiting && <span className="hint">{running ? 'Claude is reviewing.' : 'Claude is showing a finding on screen.'} It may ask for your approval under Claude review.</span>}
+      {waiting && <span className="hint">{running ? 'Claude is reviewing.' : showing.length > 1 ? `Claude is showing ${showing.length} findings on screen.` : 'Claude is showing a finding on screen.'} It may ask for your approval under Claude review.</span>}
     </div>
     <div hidden={view !== 'claude'} className="stack grow">
       {!hasTerminal && <p className="muted">No review conversation is open. Run a self review to start one; the workspace's own Claude conversation is not used.</p>}
@@ -137,7 +152,9 @@ export function SelfReview({ w, active, start, ask: askReview, send, terminal, h
     </section>
     {result?.Ready && <section className="stack">
       <div className="row spread"><h3>{open.length ? `${open.length} finding${open.length === 1 ? '' : 's'} to look at` : 'Nothing left to look at'}</h3>
-        <span className="row">{skipped.length > 0 && <button className="ghost" onClick={() => setShowSkipped(!showSkipped)}>{showSkipped ? 'Hide skipped' : `Show ${skipped.length} skipped`}</button>}
+        <span className="row">{open.length > 1 && <button disabled={!serverRunning || open.some(f => showing.includes(f.ID))} title={serverRunning ? 'Claude records a video of each finding not skipped, one after the other' : 'Start Odoo first'}
+          onClick={() => void showAll(open)}>{open.some(f => showing.includes(f.ID)) ? 'Claude is recording…' : `Record all videos (${open.length})`}</button>}
+          {skipped.length > 0 && <button className="ghost" onClick={() => setShowSkipped(!showSkipped)}>{showSkipped ? 'Hide skipped' : `Show ${skipped.length} skipped`}</button>}
           <span className="hint">Written {new Date(result.Updated).toLocaleTimeString()}</span></span></div>
       {findings.length === 0 && <p className="muted">Claude found nothing to report.</p>}
       {!serverRunning && findings.length > 0 && <p className="hint">Start Odoo to let Claude record a video or take a screenshot of a finding.</p>}

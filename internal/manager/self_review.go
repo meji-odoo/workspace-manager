@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -227,6 +228,12 @@ func (m *Manager) OpenReviewOutput(id, name string) error {
 // with a screenshot or a video (kind "image", "video" or "" to let Claude choose), and removes the
 // finding's previous proof.
 func (m *Manager) ShowFinding(id, finding, kind, note string) (string, error) {
+	return m.ShowFindings(id, []string{finding}, kind, note)
+}
+
+// ShowFindings is ShowFinding for several findings at once, in one message: Claude shows them one after
+// the other, and writes each proof as soon as that finding is done.
+func (m *Manager) ShowFindings(id string, findings []string, kind, note string) (string, error) {
 	w, err := m.workspace(id)
 	if err != nil {
 		return "", err
@@ -235,18 +242,22 @@ func (m *Manager) ShowFinding(id, finding, kind, note string) (string, error) {
 	if want == "" {
 		return "", errors.New("unknown kind of proof")
 	}
+	if len(findings) == 0 {
+		return "", errors.New("choose at least one finding")
+	}
 	result, err := m.SelfReview(id)
 	if err != nil {
 		return "", err
 	}
-	var f *Finding
-	for i := range result.Findings {
-		if result.Findings[i].ID == finding {
-			f = &result.Findings[i]
+	var chosen []Finding
+	for _, finding := range findings {
+		i := slices.IndexFunc(result.Findings, func(f Finding) bool { return f.ID == finding })
+		if i < 0 {
+			return "", errors.New("finding not found; run the self review again")
 		}
-	}
-	if f == nil {
-		return "", errors.New("finding not found; run the self review again")
+		if !slices.ContainsFunc(chosen, func(f Finding) bool { return f.ID == finding }) {
+			chosen = append(chosen, result.Findings[i])
+		}
 	}
 	status := m.ServerStatus(id, "server")
 	if !status.Running {
@@ -259,26 +270,43 @@ func (m *Manager) ShowFinding(id, finding, kind, note string) (string, error) {
 	if err = os.MkdirAll(outputsPath(w), 0700); err != nil {
 		return "", err
 	}
-	if err = os.Remove(proofPath(w, finding)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return "", err
+	for _, f := range chosen {
+		if err = os.Remove(proofPath(w, f.ID)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
 	}
-	return findingPrompt(w, *f, want, note, port), nil
+	return findingsPrompt(w, chosen, want, note, port), nil
 }
 
 // findingPrompt asks Claude to show finding f on the Odoo at port and to write its proof.
 func findingPrompt(w Workspace, f Finding, want, note string, port int) string {
-	location := f.Repo + "/" + f.File
-	if f.Line > 0 {
-		location += fmt.Sprintf(":%d", f.Line)
+	return findingsPrompt(w, []Finding{f}, want, note, port)
+}
+
+// findingsPrompt asks Claude to show findings on the Odoo at port, one after the other, and to write
+// the proof of each.
+func findingsPrompt(w Workspace, findings []Finding, want, note string, port int) string {
+	many := len(findings) > 1
+	lines := []string{"Show one finding of the self review on the running Odoo, and make " + want + " of it.", ""}
+	if many {
+		lines = []string{fmt.Sprintf("Show these %d findings of the self review on the running Odoo, one after the other, and make %s of each.", len(findings), want), ""}
 	}
-	lines := []string{
-		"Show one finding of the self review on the running Odoo, and make " + want + " of it.",
-		"",
-		"Finding (" + f.Severity + ") at " + location + ": " + f.Title,
-		f.Detail,
-	}
-	if f.Suggestion != "" {
-		lines = append(lines, "Suggested fix: "+f.Suggestion)
+	for i, f := range findings {
+		location := f.Repo + "/" + f.File
+		if f.Line > 0 {
+			location += fmt.Sprintf(":%d", f.Line)
+		}
+		title := "Finding"
+		if many {
+			title = fmt.Sprintf("%d. Finding", i+1)
+		}
+		lines = append(lines, title+" ("+f.Severity+") at "+location+": "+f.Title, f.Detail)
+		if f.Suggestion != "" {
+			lines = append(lines, "Suggested fix: "+f.Suggestion)
+		}
+		if many {
+			lines = append(lines, "Its proof file: "+proofPath(w, f.ID), "")
+		}
 	}
 	if note = strings.Join(strings.Fields(note), " "); note != "" {
 		lines = append(lines, "", "The user adds: "+note)
@@ -288,10 +316,22 @@ func findingPrompt(w Workspace, f Finding, want, note string, port int) string {
 		"Do the steps in the browser as a user would, with Python Playwright from "+w.Python+" and the installed Google Chrome (channel=\"chrome\", headless, with --disable-dev-shm-usage).",
 		"For a video, use record_video_dir and a viewport of 1280x720; if Playwright asks for ffmpeg, run `"+w.Python+" -m playwright install ffmpeg` once. Keep the video short: only the steps that show the problem.",
 		"Check the real values. Never edit the page to make a problem look true. Where the problem shows, mark it with a red box and a one-line caption with the actual and the expected result. Look at each picture yourself before you finish.",
-		"Do not change any code, and try no other finding.",
-		"Save the final files in "+outputsPath(w)+" with new names (do not replace older files). Then write "+proofPath(w, f.ID)+" as JSON:",
-		`{"result": "`+strings.Join(proofResults, "|")+`", "note": "one or two plain sentences: what happened, or what stopped you", "files": ["file name in the outputs folder"]}`,
-		"A failed step or a server error is Could not run, never Not reproduced. Then say: Proof written.",
 	)
+	proof := `{"result": "` + strings.Join(proofResults, "|") + `", "note": "one or two plain sentences: what happened, or what stopped you", "files": ["file name in the outputs folder"]}`
+	if many {
+		lines = append(lines,
+			"Do not change any code. Each finding gets its own files: one finding's video never shows another one.",
+			"Save the final files in "+outputsPath(w)+" with new names (do not replace older files). As soon as a finding is done, write its proof file as JSON, before going to the next one:",
+			proof,
+			"A failed step or a server error is Could not run, never Not reproduced; it does not stop the next findings. When all are done, say: Proofs written.",
+		)
+	} else {
+		lines = append(lines,
+			"Do not change any code, and try no other finding.",
+			"Save the final files in "+outputsPath(w)+" with new names (do not replace older files). Then write "+proofPath(w, findings[0].ID)+" as JSON:",
+			proof,
+			"A failed step or a server error is Could not run, never Not reproduced. Then say: Proof written.",
+		)
+	}
 	return strings.Join(lines, "\n")
 }
