@@ -51,6 +51,10 @@ func TestPullRequestAddressesCopiedFromAnyPageAreAccepted(t *testing.T) {
 // which used to make the checkout fail with "a branch named … already exists".
 func TestPullRequestOfTheBranchCheckedOutInTheMainClone(t *testing.T) {
 	m, s, _ := fixture(t)
+	s.Upgrade = "" // the default would be the real Upgrade clone of this computer
+	if err := m.SaveSettings(s); err != nil {
+		t.Fatal(err)
+	}
 	hub := t.TempDir()
 	runGit(t, hub, "clone", "--quiet", "--bare", s.Community, filepath.Join(hub, "odoo", "odoo.git"))
 	old := githubGit
