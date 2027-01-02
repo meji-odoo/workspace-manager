@@ -1,6 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { api, type Finding, type Proof, type SelfReviewResult, type Skill, type Workspace } from './api';
 import { Segmented, ask } from './forms';
+import { Icon } from './icons';
+import { MediaViewer, type Media } from './viewer';
 
 function stored<T>(key: string, fallback: T): T {
   try { const v = localStorage.getItem(key); return v ? JSON.parse(v) as T : fallback; } catch { return fallback; }
@@ -17,15 +19,28 @@ export const fixRequest = (f: Finding) => [
 export const reviewFile = (id: string, name: string) => '/review-file/' + encodeURIComponent(id) + '/' + encodeURIComponent(name);
 const isVideo = (name: string) => /\.(webm|mp4)$/i.test(name);
 
+// Videos are played from the app's local media server (see MediaAddress); pictures from the window's own address.
+let mediaAddress: Promise<string> | undefined;
+const videoAddress = () => mediaAddress ??= Promise.resolve().then(() => api().MediaAddress()).catch(() => '');
+
 function ProofView({ w, proof }: { w: Workspace; proof: Proof }) {
   const files = proof.Files ?? [];
+  const [base, setBase] = useState('');
+  const [open, setOpen] = useState<number>();
+  const hasVideo = files.some(isVideo);
+  useEffect(() => { if (hasVideo) void videoAddress().then(setBase); }, [hasVideo]);
+  const items: Media[] = files.map(name => ({ name, video: isVideo(name), src: (isVideo(name) ? base : '') + reviewFile(w.ID, name) }));
   return <div className="proof">
     <p><strong className={'proofResult ' + proof.Result.replace(/ /g, '-').toLowerCase()}>{proof.Result}</strong> <span className="hint">{new Date(proof.Updated).toLocaleTimeString()}</span>{proof.Note && <><br/>{proof.Note}</>}</p>
-    {files.length > 0 && <div className="proofFiles">{files.map(name => <figure key={name}>
-      {isVideo(name) ? <video src={reviewFile(w.ID, name)} controls preload="metadata"/> : <img src={reviewFile(w.ID, name)} alt={name}/>}
-      <figcaption className="row"><span className="mono hint grow">{name}</span><button className="ghost" onClick={() => void api().OpenReviewOutput(w.ID, name)}>Open</button></figcaption>
+    {files.length > 0 && <div className="proofFiles">{items.map((item, i) => <figure key={item.name}>
+      <button className="proofThumb" aria-label={'View ' + item.name} title="View" onClick={() => setOpen(i)}>
+        {item.video ? <video src={item.src} muted preload="metadata"/> : <img src={item.src} alt={item.name}/>}
+        {item.video && <span className="playBadge"><Icon name="play"/></span>}
+      </button>
+      <figcaption className="row"><span className="mono hint grow">{item.name}</span><button className="ghost" onClick={() => setOpen(i)}>View</button></figcaption>
     </figure>)}</div>}
     {files.length > 0 && <div className="row"><button onClick={() => void api().OpenReviewOutput(w.ID, '')}>Show the folder</button><span className="hint">Drag a file from there into your GitHub comment.</span></div>}
+    {open !== undefined && <MediaViewer items={items} start={open} close={() => setOpen(undefined)} openExternal={name => void api().OpenReviewOutput(w.ID, name)}/>}
   </div>;
 }
 
@@ -87,7 +102,7 @@ export function SelfReview({ w, active, start, ask: askReview, send, terminal, h
   };
   const show = async (f: Finding, kind: string) => {
     setProblem('');
-    const note = await ask({ title: kind === 'video' ? 'Record a video of this finding' : 'Take a screenshot of this finding', input: true, value: '',
+    const note = await ask({ title: kind === 'video' ? 'Record a video of this finding' : 'Take a screenshot of this finding', input: true, optional: true, value: '',
       message: 'Claude does the steps on your running Odoo, in a browser, and saves what it sees. It can create records, such as orders, in the database ' + w.Database + '. Anything it should know? (optional)',
       placeholder: 'For example: use the restaurant shop, with a table', confirm: kind === 'video' ? 'Record video' : 'Take screenshot' });
     if (note === null) return;

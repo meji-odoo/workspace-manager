@@ -1,14 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { CreateForm, SettingsPage, suggestBranch } from './forms';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { AskHost, CreateForm, SettingsPage, ask, suggestBranch } from './forms';
 import { accentTokens } from './appearance';
 import type { Settings, State } from './api';
 
 const settings: Settings = {
   Community:'/src/community', Enterprise:'/src/enterprise', Upgrade:'', UpgradeUtil:'', Root:'/work',
   Python:'/env/bin/python', Shell:'/bin/bash', Claude:'/bin/wrapper', Editor:'/bin/editor', Browser:'',
-  Base:'19.0', Remote:'', PushRemote:'', DBHost:'', DBPort:'', DBUser:'', Theme:'dark', Modules:'', BranchSuffix:'', Accent:'', Background:'none', BackgroundStrength:12, GitHubToken:'',
+  Base:'19.0', Remote:'', PushRemote:'', DBHost:'', DBPort:'', DBUser:'', Theme:'dark', Modules:'', BranchSuffix:'', Accent:'', Background:'none', BackgroundStrength:12, GitHubToken:'', BackgroundFetch:'',
   HTTPStart:8069, GeventStart:8072, TextSize:16, ClaudeArgs:[], OdooArgs:[],
 };
 const state: State = { Active:'', Settings:settings, Workspaces:[], Templates:[] };
@@ -117,4 +117,28 @@ it('keeps text readable on any accent colour', () => {
   expect(accentTokens('#ffe066', false)['--primary-ink']).not.toBe('rgb(255 224 102)');
   expect(accentTokens('#101010', true)['--primary-ink']).not.toBe('rgb(16 16 16)');
   expect(accentTokens('', false)).toEqual({});
+});
+
+it('loads a pull request pasted without Load PR, so its branch is checked out', async () => {
+  const create = vi.fn().mockResolvedValue(undefined);
+  const pull = vi.fn().mockResolvedValue({title:'[FIX] pos: refund', baseRefName:'master', headRefName:'master-pos-refund-meji'});
+  vi.stubGlobal('go',{manager:{Manager:{PullRequest:pull}}});
+  render(<CreateForm state={state} close={() => {}} onCreate={create}/>);
+  fireEvent.change(screen.getByLabelText('Pull request URL (optional)'), { target: { value:'https://github.com/odoo/odoo/pull/5/files' } });
+  expect((screen.getByLabelText('Task name') as HTMLInputElement).required).toBe(false);
+  fireEvent.click(screen.getByRole('button',{ name:'Create workspace' }));
+  await vi.waitFor(() => expect(create).toHaveBeenCalled());
+  expect(pull).toHaveBeenCalledWith('https://github.com/odoo/odoo/pull/5/files');
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({Name:'[FIX] pos: refund', Base:'master', Branch:'master-pos-refund-meji', Repos:[]}));
+  vi.unstubAllGlobals();
+});
+
+it('lets an optional answer be left empty', async () => {
+  render(<AskHost/>);
+  let answer: Promise<string | null> | undefined;
+  act(() => { answer = ask({title: 'Record a video', input: true, optional: true, confirm: 'Record video'}); });
+  const button = await screen.findByRole('button', {name: 'Record video'});
+  expect(button).toHaveProperty('disabled', false);
+  fireEvent.click(button);
+  expect(await answer).toBe('');
 });

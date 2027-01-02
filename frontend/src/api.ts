@@ -11,7 +11,7 @@ export type Settings = {
   Community: string; Enterprise: string; Upgrade: string; UpgradeUtil: string; Root: string; Python: string; Shell: string;
   Claude: string; Editor: string; Browser: string; Base: string; Remote: string; PushRemote: string;
   DBHost: string; DBPort: string; DBUser: string; Theme: string; Modules: string; HTTPStart: number; GeventStart: number; TextSize: number;
-  BranchSuffix: string; Accent: string; Background: string; BackgroundStrength: number; GitHubToken: string;
+  BranchSuffix: string; Accent: string; Background: string; BackgroundStrength: number; GitHubToken: string; BackgroundFetch: string;
   ClaudeArgs: string[]; OdooArgs: string[];
 };
 export type State = { Active: string; Settings: Settings; Workspaces: Workspace[]; Templates: Workspace[] };
@@ -33,6 +33,9 @@ export type PRThread = { Path: string; DiffHunk: string; Line: number; Resolved:
 export type PRComments = { Repo: string; URL: string; Title: string; State: string; Branch: string; Number: number; Threads: PRThread[] | null; Comments: PRComment[] | null };
 export type SelfReviewResult = { Ready: boolean; Updated: string; Findings: Finding[] | null };
 export type Usage = { ID: string; Folder: number; Database: number };
+export type BaseUpdate = { Report: string; Modules: string[] | null; Conflict: string; Files: string[] | null };
+export type FetchStatus = { Last: string; Report: string; Error: string; Running: boolean };
+export type ForwardPort = { Repo: string; URL: string; Title: string; Branch: string; Base: string; Number: number; Files: string[] | null };
 export type Update = { Current: string; Latest: string; Available: boolean; Installable: boolean; URL: string; Notes: string; Published: string };
 
 type API = {
@@ -69,6 +72,7 @@ type API = {
   SelfReview(id: string): Promise<SelfReviewResult>;
   ShowFinding(id: string, finding: string, kind: string, note: string): Promise<string>;
   OpenReviewOutput(id: string, name: string): Promise<void>;
+  MediaAddress(): Promise<string>;
   PullRequestComments(id: string): Promise<PRComments[] | null>;
   SaveBackground(dataURL: string): Promise<void>;
   Background(): Promise<string>;
@@ -80,6 +84,12 @@ type API = {
   RunbotBatches(id: string): Promise<RecordData[] | null>;
   DiffStats(id: string): Promise<DiffSummary>;
   FetchBase(id: string): Promise<string>;
+  ChangedModules(id: string): Promise<string[] | null>;
+  UpdateFromBase(id: string): Promise<BaseUpdate>;
+  AbortRebase(id: string, repo: string): Promise<void>;
+  FetchAllBases(): Promise<string>;
+  BackgroundFetchStatus(): Promise<FetchStatus>;
+  ForwardPorts(): Promise<ForwardPort[] | null>;
   Notify(title: string, body: string): Promise<void>;
   Database(id: string, action: string, path: string, confirm: string): Promise<string>;
   Ports(id: string, http: number, gevent: number): Promise<void>;

@@ -7,7 +7,62 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"time"
 )
+
+// sessionHook is a Claude setting that writes what Claude says when a conversation starts (its
+// session_id among it) to the file named by OWM_SESSION_FILE. Claude runs it at start, and after
+// /resume or /clear switched the conversation.
+const sessionHook = `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"cat > \"$OWM_SESSION_FILE\""}]}]}}`
+
+var sessionID = regexp.MustCompile(`^[A-Za-z0-9-]{8,64}$`)
+
+// followConversation watches what the session hook of a Claude terminal writes, until the terminal
+// ends. When Claude is in another conversation than the one the terminal shows, the terminal and
+// the workspace's list follow it, and the window is told.
+func (m *Manager) followConversation(id, key, file string, t *terminal) {
+	defer os.Remove(file)
+	seen := ""
+	for {
+		select {
+		case <-t.done:
+			return
+		case <-time.After(time.Second):
+		}
+		data, err := os.ReadFile(file)
+		if err != nil || string(data) == seen {
+			continue
+		}
+		seen = string(data)
+		var hook struct {
+			SessionID string `json:"session_id"`
+		}
+		if json.Unmarshal(data, &hook) != nil || !sessionID.MatchString(hook.SessionID) {
+			continue
+		}
+		m.mu.Lock()
+		changed := t.conversation != hook.SessionID
+		t.conversation = hook.SessionID
+		m.mu.Unlock()
+		if !changed {
+			continue
+		}
+		m.mutation.Lock()
+		w, err := m.workspace(id)
+		if err == nil {
+			// The conversation in use goes last, where the newest one is.
+			if at := slices.Index(w.Conversations, hook.SessionID); at >= 0 {
+				w.Conversations = slices.Delete(w.Conversations, at, at+1)
+			}
+			w.Conversations = append(w.Conversations, hook.SessionID)
+			err = m.save("workspace", id, w)
+		}
+		m.mutation.Unlock()
+		if err == nil {
+			m.event("conversation", TerminalInfo{Key: key, Kind: "claude", Conversation: hook.SessionID})
+		}
+	}
+}
 
 // claudeDir is Claude's configuration folder, where it keeps its conversations.
 func claudeDir() string {

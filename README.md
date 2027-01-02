@@ -52,7 +52,11 @@ Including Upgrade checks that an [upgrade-util](https://github.com/odoo/upgrade-
 |  |  |
 | --- | --- |
 | 🌳 **Own Git per task** | Community, Enterprise and Upgrade repositories per workspace, from a local branch, a new branch, the base branch or a pull request. |
-| 🗄️ **Databases** | Create, reuse, copy from a template, or restore a backup. Export the database and filestore in one click. |
+| 🗄️ **Databases** | Create, reuse, copy from a template, or restore a backup. Export the database and filestore in one click. Drop the database in one click, even with sessions still connected. |
+| 🧩 **Changed modules** | The modules your branch and uncommitted changes touch, as test tags, as modules to install or upgrade, or updated (`-u`) as Odoo restarts. |
+| 🔄 **Update from base** | Fetches the base branches and rebases your branch on them. A conflict stops the update: hand it to Claude or abort the rebase. Odoo restarts updating the modules that changed. |
+| ⏱️ **Background fetch** | The base branches of your workspaces are fetched every 30 minutes (Settings › Git), so "behind base" counts and new workspaces are up to date. Only remote branches such as `odoo/master` move. |
+| 🔀 **Forward-port conflicts** | With a GitHub token, the forward-ports of your pull requests that stopped on a conflict show in the sidebar, with a desktop notification. One click prepares a workspace on the forward-port branch, with Claude asked to resolve it. |
 | 🖥️ **Terminals** | Tabs for the workspace, each repository, `psql` and the Odoo shell, all with the virtual environment active. Split view, full screen, Ctrl+= / Ctrl+− to zoom. |
 | 🤖 **Claude** | Start, resume or delete conversations inside the workspace, through your sandbox wrapper, with Git working on the worktrees. The CLAUDE.md imports from outside the workspace are allowed without asking. |
 | 🔍 **Self review** | Claude reviews the branch with the skills you tick, in a conversation of its own shown in the section, so the Claude tab keeps going. Each finding can be sent to the workspace's Claude to fix, skipped, or shown on the running Odoo: Claude records a video or takes a screenshot with Playwright and Chrome, and the files appear under the finding. |
@@ -61,6 +65,7 @@ Including Upgrade checks that an [upgrade-util](https://github.com/odoo/upgrade-
 | ➕ **Diff totals** | Lines added and removed since the base version, across all repositories, in the sidebar and the header. |
 | 🧹 **Clean removal** | Removing a workspace stops its processes, drops the database it created and deletes the folder. Uncommitted changes and commits found nowhere else ask first. |
 | 🎨 **Light and dark** | Follows the system or your choice, with three text sizes. |
+| ↔️ **Sidebar** | Drag its edge to make it wider or narrower (double-click for the default), or hide it to give the whole window to the workspace. Both are remembered. |
 
 ## Keyboard shortcuts
 
@@ -74,6 +79,7 @@ Including Upgrade checks that an [upgrade-util](https://github.com/odoo/upgrade-
 | `Ctrl+Shift+T` / `Ctrl+Shift+W` | Open a terminal in the workspace / close the current one |
 | `Ctrl+Shift+R` · `Ctrl+Shift+S` | Restart (or start) Odoo · start or stop Odoo |
 | `Ctrl+Shift+N` · `Ctrl+,` | New workspace · Settings |
+| `Ctrl+Shift+B` | Hide or show the sidebar (drag its edge to resize it) |
 | `Ctrl+click` in a terminal | Open a link in the browser |
 
 Terminals take the keyboard when shown. A tab shows a dot when its terminal printed something while hidden, and a ring when its program ended; double-click a tab to rename it, middle-click to close it. Drag workspaces in the sidebar to reorder them. The arrow next to Open Odoo opens it in debug mode, with assets or with tests. The disk button in the sidebar shows the folder and database size of every workspace. The star button opens Skills: your own skills in `~/.claude/skills` can be created, edited and deleted there; linked and Community skills are read-only. Settings › Appearance sets the accent colour and a background pattern or picture, and Settings › Git an ending for suggested branch names, such as your handle. A desktop notification tells when Odoo stops on its own or a test or module job ends while the window is not in front.
@@ -123,10 +129,10 @@ make build
 | `make desktop` | Register the launcher and icon for your user, so GNOME shows the app's icon when it runs from `build/bin` |
 | `make test` | Go race tests and Vitest |
 | `make lint` | gofmt, go vet, ESLint and TypeScript |
-| `make package VERSION=0.9.0` | Build the Debian package |
+| `make package VERSION=0.10.0` | Build the Debian package |
 | `make install` / `make uninstall` | Install or remove the package with apt |
 
-Set `OWM_TEST_INITDB=/usr/lib/postgresql/16/bin/initdb` to also run the PostgreSQL tests against a temporary cluster. CI runs lint, tests and packaging on every push; pushing a tag such as `v0.9.0` publishes a release with the `.deb` and its checksum.
+Set `OWM_TEST_INITDB=/usr/lib/postgresql/16/bin/initdb` to also run the PostgreSQL tests against a temporary cluster. CI runs lint, tests and packaging on every push; pushing a tag such as `v0.10.0` publishes a release with the `.deb` and its checksum.
 
 ## Troubleshooting
 

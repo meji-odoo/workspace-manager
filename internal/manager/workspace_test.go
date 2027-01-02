@@ -313,6 +313,50 @@ func TestServerRunsInAShellInCommunity(t *testing.T) {
 	}
 }
 
+func TestTypingInTheServerTabOpensItsShell(t *testing.T) {
+	m, s, _ := fixture(t)
+	s.Shell = "/bin/sh"
+	if err := m.SaveSettings(s); err != nil {
+		t.Fatal(err)
+	}
+	w := createFixture(t, m, "server-shell")
+	defer m.Shutdown()
+	logPath := filepath.Join(w.Path, "logs", "server.log")
+	// The window sizes the panel before Odoo ever started: the shell opens at that size.
+	if err := m.TerminalResize(serverKey(w.ID), 41, 133); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.TerminalInput(serverKey(w.ID), "stty size; echo FIRST\r"); err != nil {
+		t.Fatalf("typing before Odoo started: %v", err)
+	}
+	waitForLog(t, logPath, "41 133")
+	waitForLog(t, logPath, "FIRST\r\n")
+	// After exit, typing opens a new shell.
+	if err := m.TerminalInput(serverKey(w.ID), "exit\r"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		m.mu.Lock()
+		open := m.terminals[serverKey(w.ID)] != nil
+		m.mu.Unlock()
+		if !open {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the shell did not close")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if err := m.TerminalInput(serverKey(w.ID), "echo AGAIN\r"); err != nil {
+		t.Fatalf("typing after exit: %v", err)
+	}
+	waitForLog(t, logPath, "AGAIN\r\n")
+	if err := m.TerminalInput("nope:server", "x"); err == nil {
+		t.Fatal("typed into an unknown workspace")
+	}
+}
+
 func TestRemoveStopsEverythingAndDeletesTheFolder(t *testing.T) {
 	m, s, _ := fixture(t)
 	w := createFixture(t, m, "task/remove")
@@ -635,8 +679,28 @@ func TestDisposablePostgres(t *testing.T) {
 	if err != nil || strings.TrimSpace(out) != "t" {
 		t.Fatalf("database restoration: %s %v", out, err)
 	}
-	if _, err = m.Database(a.ID, "drop", "", a.Database); err != nil {
+	// Dropping needs no typed name and closes the sessions still connected (--force).
+	if err = m.save("workspace", a.ID, a); err != nil {
 		t.Fatal(err)
+	}
+	if _, err = m.Terminal(a.ID, "postgres", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		out, _ := pg(ctx, s, "psql", "--dbname=postgres", "-Atc", "SELECT count(*) FROM pg_stat_activity WHERE datname = '"+a.Database+"'")
+		if strings.TrimSpace(out) != "0" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("psql did not connect")
+		}
+	}
+	if _, err = m.Database(a.ID, "drop", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	out, err = pg(ctx, s, "psql", "--dbname=postgres", "-Atc", "SELECT count(*) FROM pg_database WHERE datname = '"+a.Database+"'")
+	if err != nil || strings.TrimSpace(out) != "0" {
+		t.Fatalf("database kept after the drop: %s %v", out, err)
 	}
 	if _, err = m.Database(b.ID, "info", "", ""); err != nil {
 		t.Fatal(err)

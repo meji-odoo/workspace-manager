@@ -187,7 +187,7 @@ summary { cursor: pointer; font-weight: 600; color: var(--ink); }
 .status { display: inline-flex; align-items: center; gap: 6px; font-size: 0.8571rem; color: var(--muted); white-space: nowrap; }
 .status i { width: 7px; height: 7px; border-radius: 50%; background: var(--border-strong); }
 .status.running { color: var(--running); } .status.running i { background: var(--running); }
-.status.error { color: var(--error); } .status.error i { background: var(--error); }
+.status.error { color: var(--error); background: none; border: 0; padding: 0; border-radius: 0; } .status.error i { background: var(--error); }
 .status.attention { color: var(--attention); } .status.attention i { background: var(--attention); }
 
 /* ---------- Layout ---------- */
@@ -255,8 +255,8 @@ main { position: relative; min-width: 0; overflow: auto; display: flex; flex-dir
 .terminalTab button { min-height: 28px; padding: 0 8px; background: transparent; box-shadow: none; font-size: 0.8571rem; }
 .terminalTab button:active:not(:disabled) { transform: none; }
 .terminalTab .activity { display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--tint-ink); vertical-align: 1px; }
-.terminalTab.exited .activity { background: transparent; border: 1.5px solid var(--muted); width: 8px; height: 8px; }
-.terminalTab.exited button:first-child { color: var(--muted); }
+.terminalTab.tab-exited .activity { background: transparent; border: 1.5px solid var(--muted); width: 8px; height: 8px; }
+.terminalTab.tab-exited button:first-child { color: var(--muted); }
 .item.dragging { opacity: 0.45; }
 .item.dropBefore { box-shadow: inset 0 2px 0 var(--tint-ink); }
 .item.dropAfter { box-shadow: inset 0 -2px 0 var(--tint-ink); }
@@ -456,9 +456,55 @@ input[type=range] { accent-color: var(--primary-ink); }
 .proofResult.could-not-run { color: var(--attention); }
 .proofFiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 10px; }
 .proofFiles figure { margin: 0; display: grid; gap: 4px; }
-.proofFiles video, .proofFiles img { width: 100%; max-height: 360px; object-fit: contain; background: #000; border-radius: var(--radius-control); }
+.proofFiles video, .proofFiles img { display: block; width: 100%; max-height: 360px; object-fit: contain; background: #000; border-radius: var(--radius-control); }
+.proofThumb { position: relative; display: block; width: 100%; min-height: 0; padding: 0; border: 0; background: transparent; box-shadow: none; cursor: zoom-in; }
+.proofThumb:hover:not(:disabled) { background: transparent; }
+.proofThumb:hover img, .proofThumb:hover video { outline: 2px solid var(--tint-ink); outline-offset: 1px; }
+.playBadge { position: absolute; inset: 0; margin: auto; width: 52px; height: 52px; display: grid; place-items: center; border-radius: 50%; background: rgba(0, 0, 0, .6); color: #fff; pointer-events: none; }
+/* The popup viewer of pictures and videos. */
+.viewerBackdrop { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 24px; background: rgba(0, 0, 0, .78); }
+.viewer { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 10px; width: min(1400px, 100%); height: min(900px, 100%); padding: 12px 14px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+.viewer header { gap: 10px; }
+.viewerStage { position: relative; min-height: 0; display: grid; place-items: center; background: #000; border-radius: var(--radius-control); overflow: hidden; }
+.viewerStage img, .viewerStage video { width: 100%; height: 100%; object-fit: contain; }
+.viewerNav { position: absolute; top: 50%; transform: translateY(-50%); z-index: 1; width: 44px; height: 44px; min-height: 44px; padding: 0; border-radius: 50%; background: rgba(0, 0, 0, .55); color: #fff; border: 1px solid rgba(255, 255, 255, .25); }
+.viewerNav:hover:not(:disabled) { background: rgba(0, 0, 0, .8); }
+.viewerNav:active:not(:disabled) { transform: translateY(-50%); }
+.viewerNav.previous { left: 12px; }
+.viewerNav.next { right: 12px; }
+.viewerNav.next svg { transform: rotate(180deg); }
 
 /* PR comments */
 .prComment { display: grid; gap: 4px; padding: 8px 0; border-top: 1px solid var(--border); }
 .prBody { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .prHunk { margin: 0; max-height: 140px; overflow: auto; font-size: 0.8571rem; padding: 8px 10px; background: var(--surface-soft); border-radius: var(--radius-control); }
+
+/* Automation: changed modules, update from base, forward-ports, background fetch. */
+.moduleChips { gap: 6px; }
+.moduleChips code { padding: 2px 8px; border-radius: 999px; background: var(--code-bg, rgba(127,127,127,0.12)); font-size: 0.8571rem; }
+.conflictBox { display: grid; gap: 8px; padding: 12px 14px; border: 1px solid var(--error-line); border-radius: 10px; }
+.conflictBox strong { color: var(--error); }
+.conflictBox ul { margin: 0; padding-left: 18px; }
+.forwardPorts { margin-bottom: 10px; }
+.forwardPorts .itemMain { grid-template-columns: minmax(0, 1fr); }
+.forwardPorts .itemName { padding-right: 0; }
+.forwardPorts .itemMeta .status { flex: none; }
+.forwardPorts h3 span:first-child { color: var(--error); }
+.fetchStatus { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; }
+.fetchStatus .hint { flex: 1 1 auto; }
+.fetchStatus pre { flex-basis: 100%; }
+
+/* Sidebar: resized by dragging its edge, hidden to give the whole window to the workspace. */
+.sidebar { position: relative; }
+.sidebar[hidden] { display: none; }
+.brand .grow { min-width: 0; }
+.hideSidebar { flex: none; align-self: flex-start; color: var(--muted); }
+.sidebarResizer { position: absolute; top: 0; right: -4px; bottom: 0; width: 8px; cursor: col-resize; z-index: 5; touch-action: none; }
+.sidebarResizer:hover, .sidebarResizer:focus-visible, .resizingSidebar .sidebarResizer { background: linear-gradient(to right, transparent 3px, var(--tint-ink) 3px, var(--tint-ink) 5px, transparent 5px); outline: none; }
+.resizingSidebar { cursor: col-resize; user-select: none; }
+.resizingSidebar iframe, .resizingSidebar .xterm { pointer-events: none; }
+.showSidebar { position: fixed; top: 10px; left: 10px; z-index: 20; background: var(--surface, var(--sidebar)); border: 1px solid var(--border); }
+.sidebarHidden main { padding-left: 40px; }
+.itemMain { grid-template-columns: minmax(0, 1fr); }
+.itemMeta .status { flex: none; }
+.sidebarHidden .workspace { max-width: none; }

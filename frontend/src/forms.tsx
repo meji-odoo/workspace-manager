@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api, lines, type BranchInfo, type Repo, type Settings, type State, type Workspace } from './api';
 import { AppearanceRows } from './appearance';
+import { BackgroundFetchStatus } from './automation';
 import { Icon, type IconName } from './icons';
 
 export function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
@@ -22,7 +23,8 @@ export function Dialog({ title, close, children, wide = false }: { title: string
 }
 
 /** A question in the app's own style, instead of the browser's prompt() and confirm(). */
-type Ask = { title: string; message?: ReactNode; value?: string; input?: boolean; placeholder?: string; confirm?: string; danger?: boolean };
+// optional: the text may be left empty.
+type Ask = { title: string; message?: ReactNode; value?: string; input?: boolean; optional?: boolean; placeholder?: string; confirm?: string; danger?: boolean };
 let show: ((ask: Ask & { resolve: (value: string | null) => void }) => void) | null = null;
 /** Resolves to the typed text (or "" for a plain confirmation), or null when cancelled. */
 export function ask(question: Ask): Promise<string | null> {
@@ -39,11 +41,11 @@ export function AskHost() {
   if (!current) return null;
   const finish = (result: string | null) => { current.resolve(result); setCurrent(undefined); };
   return <Dialog title={current.title} close={() => finish(null)}>
-    <form className="stack" onSubmit={e => { e.preventDefault(); if (!current.input || value.trim()) finish(current.input ? value.trim() : ''); }}>
+    <form className="stack" onSubmit={e => { e.preventDefault(); if (!current.input || current.optional || value.trim()) finish(current.input ? value.trim() : ''); }}>
       {current.message && <div className="muted">{current.message}</div>}
       {current.input && <input autoFocus aria-label={current.title} placeholder={current.placeholder} value={value} onChange={e => setValue(e.target.value)} onFocus={e => e.target.select()}/>}
       <footer className="row end"><button type="button" onClick={() => finish(null)}>Cancel</button>
-        <button autoFocus={!current.input} className={current.danger ? 'danger solid' : 'primary'} disabled={current.input && !value.trim()}>{current.confirm ?? 'OK'}</button></footer>
+        <button autoFocus={!current.input} className={current.danger ? 'danger solid' : 'primary'} disabled={current.input && !current.optional && !value.trim()}>{current.confirm ?? 'OK'}</button></footer>
     </form>
   </Dialog>;
 }
@@ -142,7 +144,14 @@ export function CreateForm({ state, seed, onCreate, close }: { state: State; see
   const repos = (choices: Plan): Repo[] => choices.filter(p => p.choice !== 'skip').map(p => ({ Name: p.name, Mode: p.choice, Branch: '', Base: '', Remote: '', Path: '' }));
   const submit = async () => {
     const branch = w.Branch?.trim() ?? '';
-    // A pull request or an imported folder decides its own checkouts on the server.
+    // A pull request or an imported folder decides its own checkouts on the server. A pull request
+    // pasted without Load PR is loaded first: its branch is needed.
+    if (w.PR && !w.Path && !branch) {
+      const pr = await api().PullRequest(w.PR);
+      const loaded = {...w, Name: w.Name || pr.title, Base: pr.baseRefName || w.Base, Branch: pr.headRefName};
+      set(loaded);
+      return onCreate({...loaded, Repos: []});
+    }
     if (w.PR || w.Path) return onCreate({...w, Repos: []});
     if (!branch) return onCreate({...w, Branch: '', Repos: repos(configured.map(name => ({ name, choice: name === 'upgrade' && !upgrade ? 'skip' : 'base' })))});
     const infos = await api().Branches(branch);
@@ -173,7 +182,7 @@ export function CreateForm({ state, seed, onCreate, close }: { state: State; see
       <section className="formSection">
         <h3>Task</h3>
         <div className="formgrid">
-          {text('Task name', 'Name', 'Fix POS order refund', true)}{text('Task ID', 'Task', '6122997')}
+          {text('Task name', 'Name', w.PR ? 'The pull request title' : 'Fix POS order refund', !w.PR)}{text('Task ID', 'Task', '6122997')}
           {text('Base version', 'Base', '19.0', true)}
           {text('Branch (optional)', 'Branch', 'Leave empty to use the base version', false, 'An existing local branch is copied into the workspace, even if it is checked out in your main folder. Otherwise you choose where to create it.')}
         </div>
@@ -229,7 +238,7 @@ export function CreateForm({ state, seed, onCreate, close }: { state: State; see
   </Dialog>;
 }
 
-type Row = { key: keyof Settings; label: string; hint?: string; placeholder?: string; multiline?: boolean; secret?: boolean };
+type Row = { key: keyof Settings; label: string; hint?: string; placeholder?: string; multiline?: boolean; secret?: boolean; options?: [string, string][] };
 const settingCards: { title: string; intro: string; rows: Row[] }[] = [
   { title: 'Odoo repositories', intro: 'Your existing clones. Each workspace gets its own linked worktrees from them, so these folders are never changed.', rows: [
     { key: 'Community', label: 'Community', placeholder: '/home/you/odoo/community', hint: 'Required.' },
@@ -255,6 +264,8 @@ const settingCards: { title: string; intro: string; rows: Row[] }[] = [
     { key: 'Remote', label: 'Base remote', placeholder: 'Detected: odoo, ent or origin', hint: 'Where base branches such as 19.0 are fetched from.' },
     { key: 'PushRemote', label: 'Your fork', placeholder: 'For example odoo-dev', hint: 'Where your task branches are pushed.' },
     { key: 'BranchSuffix', label: 'Branch name ending', placeholder: 'For example meji', hint: 'Ends the branch name suggested for a new workspace, as in master-pos-refund-meji.' },
+    { key: 'BackgroundFetch', label: 'Fetch base branches', options: [['', 'Every 30 minutes'], ['15', 'Every 15 minutes'], ['60', 'Every hour'], ['120', 'Every 2 hours'], ['off', 'Never']],
+      hint: 'In the background, the base branches of your workspaces (and the default version) are fetched into your main clones, and each workspace sees the new base. Only remote branches such as odoo/master move: never your branches or files.' },
   ]},
   { title: 'GitHub', intro: 'Reads the review comments of your pull requests, for the PR comments section.', rows: [
     { key: 'GitHubToken', label: 'Token', secret: true, placeholder: 'github_pat_…', hint: 'A fine-grained token with read access to pull requests (public repositories need no other permission). Kept in the app\'s database on this computer and sent only to api.github.com.' },
@@ -302,14 +313,16 @@ export function SettingsPage({ initial: raw, close, saved, preview, picture, pic
   const input = (row: Row) => {
     const id = 'setting-' + row.key;
     const current = value[row.key];
-    const control = row.multiline
+    const control = row.options
+      ? <select id={id} value={String(current ?? '')} onChange={e => set({...value, [row.key]: e.target.value})}>{row.options.map(([v, label]) => <option key={v} value={v}>{label}</option>)}</select>
+      : row.multiline
       ? <textarea id={id} rows={2} value={(current as string[] | undefined)?.join('\n') ?? ''} onChange={e => set({...value, [row.key]: e.target.value.split('\n')})}/>
       : typeof current === 'number'
         ? <input id={id} type="number" value={current || ''} onChange={e => set({...value, [row.key]: Number(e.target.value)})}/>
         : <input id={id} type={row.secret ? 'password' : undefined} autoComplete={row.secret ? 'off' : undefined} spellCheck={false} placeholder={row.placeholder} value={String(current ?? '')} onChange={e => set({...value, [row.key]: e.target.value})}/>;
     return <div className="settingRow" key={row.key}>
       <label className="settingLabel" htmlFor={id}>{row.label}</label>
-      <div className="settingControl">{control}{row.hint && <span className="hint">{row.hint}</span>}</div>
+      <div className="settingControl">{control}{row.hint && <span className="hint">{row.hint}</span>}{row.key === 'BackgroundFetch' && <BackgroundFetchStatus/>}</div>
     </div>;
   };
   return <section className="settingsPage" aria-labelledby="settings-title">

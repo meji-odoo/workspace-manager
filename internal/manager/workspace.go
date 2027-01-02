@@ -324,7 +324,7 @@ func addRepo(ctx context.Context, r Repo, pr string) error {
 			return fmt.Errorf("PR targets %s, expected odoo/%s", repo, expected[r.Name])
 		}
 		ref := "refs/workspace-manager/pulls/" + num
-		if _, err = git(ctx, r.Source, "fetch", "--", "https://github.com/"+repo+".git", "+refs/pull/"+num+"/head:"+ref); err != nil {
+		if _, err = git(ctx, r.Source, "fetch", "--", githubGit+repo+".git", "+refs/pull/"+num+"/head:"+ref); err != nil {
 			return err
 		}
 		args = append(args, "-b", r.Branch, r.Path, ref)
@@ -398,6 +398,14 @@ func (m *Manager) Create(w Workspace) (Workspace, error) {
 	}
 	if w.Modules, err = cleanModules(w.Modules); err != nil {
 		return w, err
+	}
+	if w.PR = strings.TrimSpace(w.PR); w.PR != "" {
+		if w.PR, err = cleanPullURL(w.PR); err != nil {
+			return w, err
+		}
+		if w.Branch == "" && w.Path == "" {
+			return w, errors.New("a pull request workspace needs the branch of the pull request: click Load PR")
+		}
 	}
 	w.ID = newID()
 	w.Open = true

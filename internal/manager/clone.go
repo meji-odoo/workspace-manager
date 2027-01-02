@@ -110,10 +110,13 @@ func checkoutClone(ctx context.Context, r Repo, pr string) error {
 			return err
 		}
 		ref := "refs/workspace-manager/pulls/" + num
-		if _, err = git(ctx, r.Path, "fetch", "--quiet", "--", "https://github.com/"+repo+".git", "+refs/pull/"+num+"/head:"+ref); err != nil {
+		if _, err = git(ctx, r.Path, "fetch", "--quiet", "--", githubGit+repo+".git", "+refs/pull/"+num+"/head:"+ref); err != nil {
 			return err
 		}
-		_, err = git(ctx, r.Path, "checkout", "--quiet", "-b", r.Branch, ref)
+		// -B: git clone already made a local copy of the branch the main clone has checked out, which is
+		// often the pull request's own branch. The pull request's commits replace that copy in this clone.
+		_, _ = git(ctx, r.Path, "config", "--remove-section", "branch."+r.Branch)
+		_, err = git(ctx, r.Path, "checkout", "--quiet", "-B", r.Branch, ref)
 		return err
 	}
 	return errors.New("unknown repository checkout mode")

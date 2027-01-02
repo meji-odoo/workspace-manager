@@ -12,10 +12,8 @@ import (
 	"context"
 	"embed"
 	"log"
-	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 
 	"odoo-workspace-manager/internal/manager"
@@ -66,10 +64,13 @@ func main() {
 	if err = wails.Run(&options.App{
 		Title: "Odoo Workspace Manager", Width: 1380, Height: 900, MinWidth: 820, MinHeight: 600,
 		BackgroundColour: options.NewRGB(20, 24, 32),
-		AssetServer:      &assetserver.Options{Assets: assets, Handler: reviewFiles(m)},
-		OnStartup:        func(ctx context.Context) { app.ctx = ctx },
-		OnShutdown:       func(context.Context) { m.Shutdown() },
-		Bind:             []interface{}{m, app},
+		AssetServer:      &assetserver.Options{Assets: assets, Handler: m.ReviewFiles()},
+		OnStartup: func(ctx context.Context) {
+			app.ctx = ctx
+			go m.RunBackgroundFetch(ctx)
+		},
+		OnShutdown: func(context.Context) { m.Shutdown() },
+		Bind:       []interface{}{m, app},
 		// The window icon replaces the generic one in the dock; the program name matches the launcher's StartupWMClass.
 		Linux: &linux.Options{Icon: icon, ProgramName: "odoo-workspace-manager"},
 	}); err != nil {
@@ -83,24 +84,4 @@ func main() {
 		}
 		log.Fatal(err)
 	}
-}
-
-// reviewFiles serves the pictures and videos of a self review at /review-file/<workspace>/<name>,
-// with range requests so videos can be played and seeked.
-func reviewFiles(m *manager.Manager) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rest, ok := strings.CutPrefix(r.URL.Path, "/review-file/")
-		id, name, found := strings.Cut(rest, "/")
-		if !ok || !found || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
-			http.NotFound(w, r)
-			return
-		}
-		file, err := m.ReviewFile(id, name)
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Cache-Control", "no-store")
-		http.ServeFile(w, r, file)
-	})
 }

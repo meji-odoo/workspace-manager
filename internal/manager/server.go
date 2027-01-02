@@ -94,7 +94,12 @@ func (m *Manager) openServerShell(s Settings, w Workspace) (*terminal, error) {
 	}
 	cmd := shellCommand(s, w, filepath.Join(w.Path, "community"))
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGHUP}
-	pt, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 30, Cols: 160})
+	// The size of the panel that shows it, when the window already gave one.
+	size, ok := m.sizes[key]
+	if !ok {
+		size = pty.Winsize{Rows: 30, Cols: 160}
+	}
+	pt, err := pty.StartWithSize(cmd, &size)
 	if err != nil {
 		log.Close()
 		return nil, err
@@ -125,6 +130,27 @@ func (m *Manager) openServerShell(s Settings, w Workspace) (*terminal, error) {
 		m.event("log", LogEvent{ID: w.ID, Kind: "server", Text: "server shell closed", Exited: true})
 	}()
 	return t, nil
+}
+
+// serverShell returns the shell of the Odoo server tab, opening it when it is not running.
+func (m *Manager) serverShell(id string) (*terminal, error) {
+	w, err := m.workspace(id)
+	if err != nil {
+		return nil, err
+	}
+	if w.Status != "ready" {
+		return nil, errors.New("workspace provisioning is incomplete")
+	}
+	s, err := m.settings()
+	if err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if t := m.terminals[serverKey(id)]; t != nil {
+		return t, nil
+	}
+	return m.openServerShell(s, w)
 }
 
 // startServer types the Odoo command into the server shell, opening the shell first if needed,
